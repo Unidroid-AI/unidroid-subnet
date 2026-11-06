@@ -1,0 +1,115 @@
+# unidroid-subnet
+
+The Unidroid validator. It scores miners' brain submissions and sets chain weights.
+
+A miner submits a **bundle** (a ZIP with `agent.yaml`, `brain/`, `train/`) and **weights** on Hugging Face. The
+validator rebuilds the submission from those two parts, checks every hash the miner signed, runs the brain against
+the private benchmark, and posts a signed score. Separately, it turns the platform's weight targets and the
+metagraph into one weight vector and sets it on chain.
+
+```
+                 ┌──────────────────────── validator (holds the hotkey, no miner code) ───────────────────────┐
+ Unidroid API ──▶│ job ─▶ fetch bundle + weights ─▶ check hashes ─▶ brain-comm check ─▶ post signed result    │──▶ API
+                 └───────────────────────────────────────────────┬────────────────────────────────────────────┘
+                                                                 │ Docker socket
+                      ┌──────────────────────────────────────────┴──────────────────────────────┐
+                      │ shared GPU, shared /run/<name>/brain-<i>.sock                            │
+              ┌───────▼────────┐                                                        ┌───────▼─────────┐
+              │ brain          │ ◀──────────── actions / observations over the socket ─▶│ sandbox         │
+              │ miner code     │                                                        │ Isaac Sim + Lab │
+              │ NO network     │                                                        │ isaac-eval      │
+              │ read-only /sub │                                                        │ private benchmark│
+              └────────────────┘                                                        │ NO miner code   │
+                                                                                        └─────────────────┘
+```
+
+The miner's code and the private benchmark never share a container.
+
+## What a job ends as
+
+| Outcome | When | Posted |
+|---|---|---|
+| `scored` | the evaluation produced a score | score, `results`, attestation |
+| `failed` | the submission is wrong: a hash or rule differs, `brain-comm check` refuses it, the brain crashes or never opens its socket, the evaluation times out or yields no valid score | a short reason the miner can act on |
+| `unavailable` | the model cannot be downloaded at the signed commit (repo, commit or token gone), or Hugging Face stayed unreachable for several tries | a short reason |
+| *deferred* | the problem is on this validator or the platform: a repository with no pin, an image that is a tag, a bad eval config, Docker, GPU, disk, git or benchmark trouble, an expired link | **nothing**. The job is retried later (5, 15, 30, then 60 minutes) |
+
+A miner is blamed only for what their submission causes. The error text a miner sees never carries a token, a signed
+URL, a host path or anything from the private benchmark.
+
+## Quick start
+
+Requires Linux, Docker with the NVIDIA container toolkit, a GPU, Python 3.11+ (only to run it outside Docker), and a
+registered validator hotkey. The full procedure, with checks, is in [docs/validator-guide.md](docs/validator-guide.md).
+
+```bash
+cp .env.example .env                                   # set UNIDROID_WORK_DIR and EVAL_REPO_COMMIT
+cp config/validator.example.yaml config/validator.yaml # set chain.netuid, wallet, pins
+docker compose --profile build build sandbox           # the Isaac Sim image, once
+docker compose run --rm validator check                # config, platform subnet, Docker, sandbox image
+docker compose up -d validator
+```
+
+Commands (`unidroid-validator`, or `docker compose run --rm validator …`):
+
+| Command | What it does |
+|---|---|
+| `check` | Validates the config, that the platform serves `chain.netuid`, Docker, the sandbox image and git. Changes nothing. |
+| `run` | Evaluates jobs and sets weights. |
+| `weights` | Prints the weight vector from the live targets and metagraph. Add `--apply` to set it. |
+
+A validator that should only set weights uses `mode: weights` ([example](config/validator-weights.example.yaml)); it
+needs no Docker and no GPU.
+
+## What it trusts and what it does not
+
+* **Pins.** The platform stores `task_repo` and `eval_repo` as links without a commit. The commit that runs is the
+  operator's: `pins.repos` in the config. An unpinned repository is never evaluated. Pinned checkouts are verified
+  before every use and mounted read-only.
+* **Brain images** must be pinned by digest and match `brain.image_pattern`. A tag never runs.
+* **The brain container** has no network, a read-only root and a read-only `/submission`, no capabilities, memory and
+  process limits, and a per-job `/cache`. It never sees the benchmark, the miner's token or this process's environment.
+* **The sandbox** has no network and no miner code. It installs the pinned task package and brain-comm offline from
+  read-only mounts and runs isaac-eval from the pinned checkout.
+* **The submission** is checked twice: by the platform when it was uploaded, and again here, by the same rules,
+  before anything is extracted. The ZIP is read without trusting its headers and written with plain permissions.
+* **Secrets** (the miner's Hugging Face token and bundle link) live in memory only, are passed explicitly per job (the
+  validator's own `HF_TOKEN` is never used), and are scrubbed from every error text and log line.
+* **Results** are kept on disk until the platform accepts or refuses them, so a failed post never costs a repeated
+  evaluation. Signatures are made at post time, so a retry carries a fresh timestamp.
+
+## Layout
+
+```
+src/unidroid_subnet/
+  protocol.py     canonical JSON, hashes, request and result payloads (PROTOCOL.md)
+  errors.py       scored, failed, unavailable, deferred
+  config.py       the validator config
+  yaml_min.py     the agent.yaml parser, copied from brain-comm
+  api.py          the platform: signed requests, and the job a request returns
+  submission.py   the bundle rules, the Hugging Face weights, and /submission
+  sources.py      the private benchmark and the pinned git checkouts
+  runtime.py      the Docker CLI and the brain/sandbox split
+  validator.py    one job, the outbox, and the loops that post scores and set weights
+  chain.py        the hotkey, the metagraph, and the weight vector
+docker/           sandbox image and entrypoint, validator image
+config/           example configs
+tests/            protocol vectors and the test suite
+```
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+ruff check src tests
+pytest
+```
+
+The tests need neither Docker, a GPU nor a chain node. They check the code against the platform's reference vectors
+(`tests/protocol_vectors.json`), the bundle rules against a real platform-built ZIP, the isolation flags of every
+container, every outcome of the brain/sandbox split with a scripted Docker, the pinned checkouts with real git, and
+the sandbox entrypoint with real bash and stubs. Tests that need git or bash skip when it is missing.
+
+## License
+
+BSD-3-Clause.

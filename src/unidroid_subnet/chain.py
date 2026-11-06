@@ -1,0 +1,228 @@
+# Copyright (c) 2026, Unidroid
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""The chain: the validator hotkey, the metagraph, and the weight vector (PROTOCOL.md section 9).
+
+``HotkeySigner`` and ``BittensorChain`` import ``bittensor`` when they are built, not at import time. Written
+against bittensor SDK v11: ``bt.set_weights`` conforms the vector, picks plaintext or commit-reveal itself, and
+raises on failure.
+
+``parse_targets`` and ``compute_weights`` are pure. The metagraph is passed in as a hotkey-to-UID map, so the
+arithmetic needs no chain:
+
+    1. ``+leader_share`` to each leader hotkey present in the metagraph.
+    2. ``remainder = 1 - leader_share * (number of leaders counted)``.
+    3. Podium entries with ``published == false`` get nothing (their share burns). A published entry whose
+       hotkey is not in the metagraph loses its share, which goes proportionally to the published entries that
+       are present: each gets ``remainder * share * scale``, with
+       ``scale = (sum of published shares) / (sum of present published shares)``.
+    4. Whatever is left goes to UID 0 (burn). Weights for the same UID are summed.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Protocol
+
+# ---------------------------------------------------------------- the hotkey
+
+class WalletError(Exception):
+    pass
+
+
+class HotkeySigner:
+    """Signs with the validator hotkey. Only the hotkey is loaded: the coldkey is never touched."""
+
+    def __init__(self, name: str, hotkey: str, path: str | None = None):
+        try:
+            import bittensor as bt
+        except ImportError as exc:
+            raise WalletError("bittensor is not installed (pip install 'bittensor>=11')") from exc
+        wallet = bt.Wallet(name, hotkey, path) if path else bt.Wallet(name, hotkey)
+        if not wallet.hotkey_file.exists_on_device():
+            raise WalletError(f"hotkey '{hotkey}' of wallet '{name}' not found; check `btcli wallet list`")
+        try:
+            keypair = wallet.hotkey
+        except Exception as exc:
+            raise WalletError(f"cannot load hotkey '{hotkey}' of wallet '{name}': {type(exc).__name__}") from exc
+        self.wallet = wallet
+        self._keypair = keypair
+        self.ss58: str = keypair.ss58_address
+
+    def sign(self, message: bytes) -> str:
+        return bytes(self._keypair.sign(message)).hex()
+
+
+# ---------------------------------------------------------------- the metagraph
+
+class ChainError(Exception):
+    pass
+
+
+class Chain(Protocol):
+    def hotkey_uids(self) -> dict[str, int]:
+        """Hotkey to UID for every neuron registered on the subnet now."""
+
+    def set_weights(self, weights: Mapping[int, float]) -> None:
+        """Set this validator's weights. Raises ``ChainError`` when the chain refuses them."""
+
+
+class BittensorChain:
+    def __init__(self, network: str, netuid: int, wallet):
+        try:
+            import bittensor as bt
+        except ImportError as exc:
+            raise ChainError("bittensor is not installed (pip install 'bittensor>=11')") from exc
+        self._bt = bt
+        self.network = network
+        self.netuid = netuid
+        self.wallet = wallet
+        self.subtensor = bt.Subtensor(network=network)
+
+    def hotkey_uids(self) -> dict[str, int]:
+        try:
+            metagraph = self.subtensor.subnets.metagraph(self.netuid, commitments=False)
+        except Exception as exc:
+            raise ChainError(f"cannot read the metagraph of subnet {self.netuid}: {type(exc).__name__}: {exc}") from exc
+        if metagraph is None:
+            raise ChainError(f"subnet {self.netuid} does not exist on {self.network}")
+        return {neuron.hotkey: int(neuron.uid) for neuron in metagraph.neurons}
+
+    def set_weights(self, weights: Mapping[int, float]) -> None:
+        if not weights:
+            raise ChainError("no weights to set")
+        try:
+            self._bt.set_weights(self.netuid, {int(uid): float(w) for uid, w in weights.items()},
+                                 wallet=self.wallet, network=self.network)
+        except Exception as exc:
+            raise ChainError(f"set_weights failed: {type(exc).__name__}: {exc}") from exc
+
+
+# ---------------------------------------------------------------- the weight vector
+
+BURN_UID = 0
+_EPS = 1e-12
+
+
+class TargetsError(ValueError):
+    """The targets document is malformed. Weights are not set from it."""
+
+
+@dataclass(frozen=True)
+class Leader:
+    challenge_id: str
+    hotkey: str
+
+
+@dataclass(frozen=True)
+class Place:
+    place: int
+    hotkey: str
+    share: float
+    published: bool
+
+
+@dataclass(frozen=True)
+class Targets:
+    leader_share: float
+    leaders: tuple[Leader, ...]
+    reward_challenge_id: str | None
+    podium: tuple[Place, ...]
+
+
+def _fraction(value: object, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise TargetsError(f"{where} must be a number")
+    if not 0.0 <= float(value) <= 1.0:
+        raise TargetsError(f"{where} must be between 0 and 1")
+    return float(value)
+
+
+def _hotkey(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise TargetsError(f"{where} must be an SS58 address")
+    return value
+
+
+def parse_targets(data: object) -> Targets:
+    if not isinstance(data, dict):
+        raise TargetsError("targets must be an object")
+    leader_share = _fraction(data.get("leader_share", 0.0), "leader_share")
+    leaders_raw = data.get("leaders") or []
+    if not isinstance(leaders_raw, list):
+        raise TargetsError("leaders must be a list")
+    leaders = tuple(
+        Leader(str(item.get("challenge_id", "")), _hotkey(item.get("hotkey"), "leaders[].hotkey"))
+        for item in leaders_raw if isinstance(item, dict)
+    )
+    if len(leaders) != len(leaders_raw):
+        raise TargetsError("leaders must be a list of objects")
+    reward = data.get("reward")
+    podium: tuple[Place, ...] = ()
+    challenge_id = None
+    if reward is not None:
+        if not isinstance(reward, dict):
+            raise TargetsError("reward must be an object or null")
+        challenge_id = str(reward.get("challenge_id") or "") or None
+        entries = reward.get("podium") or []
+        if not isinstance(entries, list):
+            raise TargetsError("reward.podium must be a list")
+        places = []
+        for item in entries:
+            if not isinstance(item, dict):
+                raise TargetsError("reward.podium must be a list of objects")
+            number = item.get("place", 0)
+            places.append(Place(
+                place=number if isinstance(number, int) and not isinstance(number, bool) else 0,
+                hotkey=_hotkey(item.get("hotkey"), "podium[].hotkey"),
+                share=_fraction(item.get("share"), "podium[].share"),
+                published=item.get("published") is True,
+            ))
+        podium = tuple(places)
+    return Targets(leader_share, leaders, challenge_id, podium)
+
+
+def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int = BURN_UID) -> dict[int, float]:
+    """UID to weight, summing to 1. UID ``burn_uid`` takes everything not allocated."""
+    weights: dict[int, float] = {}
+
+    def add(uid: int, amount: float) -> None:
+        if amount > 0:
+            weights[uid] = weights.get(uid, 0.0) + amount
+
+    counted = 0
+    for leader in targets.leaders:
+        uid = uid_of.get(leader.hotkey)
+        if uid is None:
+            continue
+        counted += 1
+        add(uid, targets.leader_share)
+    remainder = max(0.0, 1.0 - targets.leader_share * counted)
+
+    published = [p for p in targets.podium if p.published]
+    present = [p for p in published if p.hotkey in uid_of]
+    present_total = sum(p.share for p in present)
+    if present and present_total > 0:
+        scale = sum(p.share for p in published) / present_total
+        for place in present:
+            add(uid_of[place.hotkey], remainder * place.share * scale)
+
+    allocated = sum(weights.values())
+    if allocated > 1.0 + _EPS:  # inconsistent shares: never hand out more than 1
+        weights = {uid: weight / allocated for uid, weight in weights.items()}
+        allocated = 1.0
+    leftover = 1.0 - allocated
+    if leftover > _EPS:
+        weights[burn_uid] = weights.get(burn_uid, 0.0) + leftover
+    return weights
+
+
+def describe(weights: Mapping[int, float]) -> str:
+    """A one-line summary for the log."""
+    ordered = sorted(weights.items(), key=lambda item: -item[1])
+    return ", ".join(f"uid {uid}: {weight:.6f}" for uid, weight in ordered[:12]) + (
+        f" (+{len(ordered) - 12} more)" if len(ordered) > 12 else "")

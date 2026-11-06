@@ -1,0 +1,72 @@
+# Unidroid validator.
+#
+#   1. Copy .env.example to .env and set UNIDROID_WORK_DIR and EVAL_REPO_COMMIT.
+#   2. Copy config/validator.example.yaml to config/validator.yaml and edit it.
+#   3. Build the sandbox image once (it is not a service):
+#        docker compose --profile build build sandbox
+#   4. Check the setup, then run:
+#        docker compose run --rm validator check
+#        docker compose up -d validator
+#
+# Weights only (no GPU, no Docker socket): use `validator-weights` with a config that sets `mode: weights`.
+#        docker compose --profile weights up -d validator-weights
+#
+# Work directory: UNIDROID_WORK_DIR is mounted at the SAME path inside the container, so a path the validator
+# gives to Docker is also the host's path. In the config set `runtime.work_dir` to that path and leave
+# `runtime.host_work_dir` out.
+
+services:
+  validator:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.validator
+    image: unidroid-validator:latest
+    volumes:
+      # Control of the host's Docker. See docs/validator-guide.md (Security).
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Only the wallets folder, read-only; the hotkey signs, the coldkey is never needed.
+      - ${BITTENSOR_WALLET_PATH:-~/.bittensor}/wallets:/root/.bittensor/wallets:ro
+      - ./config:/app/config:ro
+      - ${UNIDROID_WORK_DIR:?set UNIDROID_WORK_DIR in .env}:${UNIDROID_WORK_DIR}
+    restart: unless-stopped
+    stop_grace_period: 120s  # lets a running job's containers be removed on SIGTERM
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "3"
+
+  # Built by `docker compose --profile build build sandbox`. Never started: the validator starts it per job.
+  sandbox:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.sandbox
+      args:
+        EVAL_REPO_URL: ${EVAL_REPO_URL:-https://github.com/Unidroid-AI/isaac-eval.git}
+        # Compose interpolates every service, so this cannot be required here without also blocking `validator`
+        # and `validator-weights`. The Dockerfile refuses to build when it is empty.
+        EVAL_REPO_COMMIT: ${EVAL_REPO_COMMIT:-}
+        EXTRA_PIP: ${EXTRA_PIP:-}
+    image: unidroid-sandbox:isaacsim6.1-lab3.0
+    entrypoint: ["true"]
+    restart: "no"
+    profiles: ["build"]
+
+  validator-weights:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.validator
+    image: unidroid-validator:latest
+    environment:
+      UNIDROID_VALIDATOR_CONFIG: /app/config/validator-weights.yaml
+    volumes:
+      - ${BITTENSOR_WALLET_PATH:-~/.bittensor}/wallets:/root/.bittensor/wallets:ro
+      - ./config:/app/config:ro
+      - ${UNIDROID_WORK_DIR:?set UNIDROID_WORK_DIR in .env}:${UNIDROID_WORK_DIR}
+    restart: unless-stopped
+    profiles: ["weights"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"

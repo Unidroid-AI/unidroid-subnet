@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "unidroid-subnet"
+version = "0.1.0"
+description = "The Unidroid validator: scores brain submissions in a brain/sandbox split and sets chain weights"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "BSD-3-Clause" }
+dependencies = [
+  "httpx>=0.27",
+  "pyyaml>=6",
+  "huggingface_hub>=0.25",
+  "bittensor>=11",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "py-sr25519-bindings>=0.2", "ruff>=0.4"]
+
+[project.scripts]
+unidroid-validator = "unidroid_subnet.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/unidroid_subnet"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+# Explicit, so the result does not change with the installed ruff's defaults.
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "RUF", "PLW1510", "TRY004"]
+
+[tool.ruff.lint.per-file-ignores]
+# A verbatim copy of brain-comm's parser: tests/test_yaml_min.py requires the source to stay identical.
+"src/unidroid_subnet/yaml_min.py" = ["TRY004"]
+# pytest.raises(match=...) takes a regular expression; several tests use one on purpose.
+"tests/*" = ["RUF043"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

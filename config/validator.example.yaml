@@ -1,0 +1,64 @@
+# Unidroid validator configuration. Copy to config/validator.yaml.
+#
+# The file holds no secrets: the hotkey is read from the wallets folder, and a miner's Hugging Face token arrives
+# with each job and is used only for that job. Unknown keys are errors, so a typo cannot silently switch off a
+# safeguard. Values shown are the defaults unless a comment says REQUIRED.
+
+api:
+  url: https://api.unidroid.ai
+  timeout_s: 60
+
+wallet:
+  name: default            # the wallet that holds your validator hotkey
+  hotkey: default
+  # path: ~/.bittensor/wallets
+
+chain:
+  network: finney
+  netuid: 0                # REQUIRED. The subnet the platform serves. The validator refuses to start if the
+                           # platform reports a different one, so weights can never go to the wrong subnet.
+
+# full: evaluate jobs and set weights.  weights: set weights only (no Docker, no GPU).
+mode: full
+
+polling:
+  interval_s: 60
+  jobs_limit: 5
+
+weights:
+  interval_s: 1800
+
+runtime:
+  work_dir: /var/lib/unidroid-validator   # REQUIRED. With docker-compose, the same path as UNIDROID_WORK_DIR.
+  # host_work_dir: /srv/unidroid          # Only when work_dir is mounted from a different host path.
+  gpus: all                               # `docker run --gpus`; for several devices: '"device=0,1"'
+  max_weights_gb: 100                     # refuse a submission whose weights are larger
+  min_free_gb: 200                        # defer jobs when the work directory has less free space
+  fetch_attempts: 4                       # Hugging Face unreachable this many times in a row -> `unavailable`
+
+brain:
+  # Brain images must be pinned by digest and match this pattern. A tag never runs.
+  image_pattern: '^ghcr\.io/unidroid-ai/brain@sha256:[0-9a-f]{64}$'
+  memory: 64g
+  pids_limit: 4096
+  replicas: 1
+  check_timeout_s: 900
+  pull_timeout_s: 3600
+
+sandbox:
+  image: unidroid-sandbox:isaacsim6.1-lab3.0   # built from docker/Dockerfile.sandbox
+  memory: 32g
+  shm_size: 8g
+  pids_limit: 4096
+  network: none                                # leave it: the sandbox needs no network
+
+# Commits this validator trusts. The platform stores repository links without a commit, so the commit that runs is
+# YOUR choice: pin one you have reviewed. A job whose repository is not listed here is not evaluated (it waits,
+# and nothing is posted), and the log names the repository to add.
+pins:
+  eval_timeout_s: 7200                 # a sandbox running longer is stopped: `evaluation_timeout`
+  brain_comm_repo: https://github.com/Unidroid-AI/brain-comm
+  brain_comm_commit: "0000000000000000000000000000000000000000"   # REQUIRED: replace with a full 40-char commit
+  repos:                                # REQUIRED: every challenge's task_repo and eval_repo
+    https://github.com/Unidroid-AI/isaac-eval: "0000000000000000000000000000000000000000"
+    https://github.com/Unidroid-AI/task-franka-tabletop: "0000000000000000000000000000000000000000"

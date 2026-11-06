@@ -1,0 +1,176 @@
+# Copyright (c) 2026, Unidroid
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+import hashlib
+import json
+import time
+
+import httpx
+import pytest
+from helpers import FakeSigner
+
+from unidroid_subnet import protocol
+from unidroid_subnet.api import Api, ApiError, sign_result
+
+
+def make_api(handler):
+    signer = FakeSigner()
+    return Api("https://api.example/", signer, transport=httpx.MockTransport(handler)), signer
+
+
+def recomputed_message(request: httpx.Request) -> bytes:
+    """What the server does: rebuild the message from the request it received."""
+    from urllib.parse import unquote
+
+    target = request.url.raw_path.decode()
+    path, _, query = target.partition("?")
+    return protocol.request_message(request.method, unquote(path) + (f"?{query}" if query else ""),
+                                    int(request.headers["X-Timestamp"]), request.headers["X-Nonce"], request.content)
+
+
+def test_a_signed_request_carries_the_four_headers_and_a_verifiable_message():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"jobs": []})
+
+    api, signer = make_api(handler)
+    assert api.jobs(5) == []
+    request = seen[0]
+    assert request.url.raw_path == b"/v1/validator/jobs?limit=5"
+    assert request.headers["X-Hotkey"] == signer.ss58
+    assert abs(int(request.headers["X-Timestamp"]) - time.time()) < 5
+    assert len(request.headers["X-Nonce"]) >= 16
+    assert request.headers["X-Signature"] == hashlib.sha512(recomputed_message(request)).hexdigest()
+
+
+def test_each_request_has_a_fresh_nonce():
+    nonces = []
+
+    def handler(request):
+        nonces.append(request.headers["X-Nonce"])
+        return httpx.Response(200, json={"jobs": []})
+
+    api, _ = make_api(handler)
+    api.jobs(1)
+    api.jobs(1)
+    assert nonces[0] != nonces[1]
+
+
+def test_the_body_is_sent_as_the_canonical_bytes_that_were_signed():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"evaluation_id": 1})
+
+    api, _ = make_api(handler)
+    api.post_result({"b": 2, "a": "é"}, "sig", {"score": 0.5}, "why")
+    request = seen[0]
+    assert request.content == protocol.canonical_json(json.loads(request.content))
+    assert json.loads(request.content) == {"payload": {"a": "é", "b": 2}, "signature": "sig",
+                                           "results": {"score": 0.5}, "error": "why"}
+    assert request.headers["X-Signature"] == hashlib.sha512(recomputed_message(request)).hexdigest()
+
+
+def test_results_and_error_are_omitted_when_absent():
+    seen = []
+    api, _ = make_api(lambda r: seen.append(r) or httpx.Response(200, json={}))
+    api.post_result({"a": 1}, "sig", None, None)
+    assert set(json.loads(seen[0].content)) == {"payload", "signature"}
+
+
+def test_a_path_with_special_characters_is_signed_decoded_and_sent_encoded():
+    seen = []
+    api, signer = make_api(lambda r: seen.append(r) or httpx.Response(200, json={}))
+    api.benchmark_download("franka v13/é")
+    assert b"%20" in seen[0].url.raw_path and b"franka v13" not in seen[0].url.raw_path
+    assert b"GET\n/v1/benchmarks/franka v13/\xc3\xa9/download\n" in signer.signed[0]
+    assert seen[0].headers["X-Signature"] == hashlib.sha512(recomputed_message(seen[0])).hexdigest()
+
+
+def test_public_endpoints_are_not_signed():
+    seen = []
+    api, signer = make_api(lambda r: seen.append(r) or httpx.Response(200, json={"netuid": 49}))
+    assert api.platform() == {"netuid": 49}
+    api.weight_targets()
+    assert not signer.signed and all("X-Signature" not in r.headers for r in seen)
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        (httpx.Response(409, json={"detail": "already evaluated"}), "409: already evaluated"),
+        (httpx.Response(422, json={"detail": [{"loc": ["body", "results", "score"], "msg": "must equal"}]}),
+         "422: body.results.score: must equal"),
+        (httpx.Response(500, text="gateway exploded"), "500: gateway exploded"),
+    ],
+)
+def test_error_responses_become_api_errors_with_the_detail(response, expected):
+    api, _ = make_api(lambda r: response)
+    with pytest.raises(ApiError) as exc:
+        api.request("GET", "/x")
+    assert str(exc.value) == expected
+
+
+def test_a_network_error_is_an_api_error_with_status_zero():
+    def handler(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    api, _ = make_api(handler)
+    with pytest.raises(ApiError) as exc:
+        api.jobs(1)
+    assert exc.value.status == 0 and "ConnectError" in exc.value.detail
+
+
+def test_a_jobs_response_without_a_list_is_an_error():
+    api, _ = make_api(lambda r: httpx.Response(200, json={"jobs": "nope"}))
+    with pytest.raises(ApiError, match="no 'jobs' list"):
+        api.jobs(1)
+
+
+def test_downloads_send_none_of_the_validators_headers_and_hash_the_bytes(tmp_path):
+    seen = []
+    payload = b"x" * 3_000_000
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, content=payload)
+
+    api, signer = make_api(handler)
+    digest, size = api.download_to("https://files.example/b.zip?X-Sig=SECRET", tmp_path / "b.zip", max_bytes=10**8)
+    assert (digest, size) == (hashlib.sha256(payload).hexdigest(), len(payload))
+    assert (tmp_path / "b.zip").read_bytes() == payload
+    assert not signer.signed
+    assert all(h not in seen[0].headers for h in ("X-Hotkey", "X-Signature", "X-Nonce", "Authorization"))
+
+
+def test_downloads_stop_at_the_size_cap(tmp_path):
+    api, _ = make_api(lambda r: httpx.Response(200, content=b"x" * 5000))
+    with pytest.raises(ApiError, match="larger than"):
+        api.download_to("https://files.example/b", tmp_path / "b", max_bytes=1000)
+
+
+def test_a_refused_download_does_not_echo_the_link(tmp_path):
+    api, _ = make_api(lambda r: httpx.Response(403))
+    with pytest.raises(ApiError) as exc:
+        api.download_to("https://files.example/b?X-Sig=SECRET", tmp_path / "b", max_bytes=1000)
+    assert exc.value.status == 403 and "SECRET" not in str(exc.value)
+
+
+def test_a_download_network_error_does_not_echo_the_link(tmp_path):
+    def handler(request):
+        raise httpx.ReadTimeout("slow SECRET", request=request)
+
+    api, _ = make_api(handler)
+    with pytest.raises(ApiError) as exc:
+        api.download_to("https://files.example/b?X-Sig=SECRET", tmp_path / "b", max_bytes=1000)
+    assert "SECRET" not in str(exc.value) and "ReadTimeout" in str(exc.value)
+
+
+def test_sign_result_signs_the_canonical_payload():
+    signer = FakeSigner()
+    assert sign_result(signer, {"b": 1, "a": 2}) == hashlib.sha512(b'{"a":2,"b":1}').hexdigest()

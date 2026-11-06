@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local deployment: configs with real pins and wallets, work directories, logs.
+/config/validator.yaml
+/workspace/
+/logs/
+*.log
+.env
