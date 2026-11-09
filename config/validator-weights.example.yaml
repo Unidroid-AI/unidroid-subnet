@@ -1,5 +1,5 @@
 # A validator that only sets weights: no Docker, no GPU, no jobs. Copy to config/validator-weights.yaml.
-# `pins` is still required by the parser; it is not used in this mode.
+# `pins` and `sandbox.image` are still required by the parser; neither is used in this mode.
 
 api:
   url: https://api.unidroid.ai
@@ -19,6 +19,9 @@ weights:
 
 runtime:
   work_dir: /var/lib/unidroid-validator
+
+sandbox:
+  image: ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 pins:
   brain_comm_commit: "0000000000000000000000000000000000000000"

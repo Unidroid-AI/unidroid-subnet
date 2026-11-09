@@ -9,7 +9,7 @@ How to run the Unidroid validator. The README explains what it does; this explai
 | OS | Linux with Docker Engine |
 | GPU | NVIDIA, with the driver and the NVIDIA container toolkit (`docker run --gpus all nvidia-smi` must work). The brain and the sandbox share it. |
 | Disk | At least `runtime.min_free_gb` (default 200 GB) free in the work directory: benchmarks, pinned repositories, and each job's weights (up to `runtime.max_weights_gb`) |
-| Network | The API, GitHub (pinned repositories), Hugging Face, `ghcr.io` (brain images), and the chain endpoint. The brain and the sandbox have none. |
+| Network | The API, GitHub (pinned repositories), Hugging Face, `ghcr.io` (brain and sandbox images), and the chain endpoint. The brain and the sandbox have none. |
 | Wallet | A hotkey registered on the subnet, with a validator permit. Only the hotkey is read; the coldkey is never loaded. |
 
 Use a machine dedicated to validating. The validator controls the host's Docker through the socket, which is root on
@@ -19,7 +19,7 @@ that host (see Security).
 
 1. **Configuration.** `cp .env.example .env` and set `UNIDROID_WORK_DIR` (an absolute path). `cp
    config/validator.example.yaml config/validator.yaml` and set at least `chain.netuid`, `wallet.name`,
-   `wallet.hotkey`, `runtime.work_dir` (the same path as `UNIDROID_WORK_DIR`) and `pins`.
+   `wallet.hotkey`, `runtime.work_dir` (the same path as `UNIDROID_WORK_DIR`), `pins`, and `sandbox.image`.
 2. **Pins.** For every challenge you evaluate, list its `task_repo` and `eval_repo` under `pins.repos` with a full
    40-character commit you have reviewed, and set `pins.brain_comm_commit`. The platform gives only links, so this is
    how you choose the code that runs next to the private benchmark. A job whose repository is not listed waits, and
@@ -30,14 +30,15 @@ that host (see Security).
    ```
 
    GitHub names are case-insensitive; `https://github.com/Org/Repo.git` and `…/org/repo` are the same pin.
-3. **Sandbox image.** Put the isaac-eval commit you pinned in `.env` as `EVAL_REPO_COMMIT`, then
-   `docker compose --profile build build sandbox`. It installs isaac-eval's dependencies at that commit and removes
-   the copy: the run uses the pinned checkout the validator mounts, never code baked into the image. If a task
-   package needs more than isaac-eval pulls in, add it with `EXTRA_PIP`; task packages are installed without
-   dependencies.
+3. **Sandbox image.** Set `sandbox.image` to the digest of the engine and version this validator should run,
+   published by [unidroid-sandbox](https://github.com/Unidroid-AI/unidroid-sandbox). Isaac Lab 6.1 / 3.0 is
+   `ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:…`. MuJoCo 4.0.0 is `ghcr.io/unidroid-ai/sandbox-mujoco@sha256:…`.
+   A tag is refused. The validator pulls it on startup when it is not already local. The run uses the pinned
+   checkout mounted into the container, never a copy baked into the image. When a pin needs a dependency the image
+   does not have, publish a new digest of that engine and point `sandbox.image` at it.
 4. **Check.** `docker compose run --rm validator check` prints `ok: …` or the reason it cannot run. It verifies the
    config, that the platform reports the same subnet as `chain.netuid`, that Docker answers, that the sandbox image
-   exists, and that git is installed.
+   is pinned by digest and present (pulling it if needed), and that git is installed.
 5. **Look at the weights before setting them.** `docker compose run --rm validator weights` prints the vector the
    validator would set and changes nothing. Add `--apply` to set it once by hand.
 6. **Run.** `docker compose up -d validator`, then `docker compose logs -f validator`.
@@ -81,7 +82,7 @@ A job that is **deferred** never reaches the miner. Common reasons and what to d
 | `only N GB free` | the work directory is nearly full | free space, or lower `runtime.min_free_gb` knowingly |
 | `docker could not be run` / `docker pull … failed` / `the Docker daemon is not reachable` | Docker is down or the image cannot be pulled | fix Docker; check access to `ghcr.io` |
 | `docker could not run the sandbox (exit 125)` / `the sandbox could not start (gpu: 3)` | no GPU in the container | check `docker run --gpus all … nvidia-smi` |
-| `the sandbox could not start (install: 4)` | the pinned task package could not be installed offline | the task needs a dependency the image lacks: rebuild with `EXTRA_PIP`, or the pinned commit is not installable |
+| `the sandbox could not start (install: 4)` | the pinned task package could not be installed offline | the task needs a dependency the published image lacks, or the pinned commit is not installable. A new dependency needs a new sandbox digest |
 | `git fetch failed` / `fetched X, expected Y` | the pinned commit cannot be fetched | check the commit exists on GitHub; check network |
 | `benchmark …` | the benchmark download, hash or archive was refused | usually transient; if it repeats, report it |
 | `job … differs from the miner's signed payload` / `incomplete bundle record` | the platform's record is inconsistent | report it to the subnet owner |
@@ -100,8 +101,8 @@ deferred the same way, with a stack trace in the log.
   `cache/` holds benchmarks (by sha256) and pinned checkouts (by commit); `outbox/` holds results not yet accepted.
   Leave `outbox/` alone: it is what keeps a failed post from costing an evaluation. Delete old entries under `cache/`
   to reclaim space; they are fetched again when needed.
-* **Updating a pin.** Edit `pins.repos`, rebuild the sandbox image if isaac-eval's dependencies changed
-  (`EVAL_REPO_COMMIT`), restart. Deferral timers are in memory, so after a restart every waiting job is tried again
+* **Updating a pin.** Edit `pins.repos`. If isaac-eval's dependencies changed, set `sandbox.image` to the new
+  published digest. Restart. Deferral timers are in memory, so after a restart every waiting job is tried again
   at once, with the new pins.
 * **A validator that died mid-job** leaves containers named `unidroid-brain-*` and `unidroid-sandbox-*` and a job
   directory; start-up removes them.
@@ -132,7 +133,8 @@ What the design relies on, and what it does not cover.
   outbox or a log, and scrubbed from errors. HTTP client loggers are set to WARNING because they would print signed
   links.
 * **Pinned code.** The task package and isaac-eval run with the private benchmark, so the pin is a trust decision:
-  review a commit before pinning it.
+  review a commit before pinning it. The sandbox image is the same kind of decision, made once for every validator:
+  only a digest of `ghcr.io/unidroid-ai/sandbox-<engine>` runs, and the digest selects the version.
 * **What this does not defend against:** a brain that plays the evaluation (that is the benchmark's job), a bug in
   Docker's isolation, or a pinned repository that is malicious.
 
@@ -140,7 +142,8 @@ What the design relies on, and what it does not cover.
 
 The test suite runs without Docker, a GPU, or a chain node. It covers the protocol (against the platform's reference
 vectors and a real platform-built ZIP), the bundle and weight rules, every outcome of the brain/sandbox split with a
-scripted Docker, the pinned checkouts with real git, the sandbox entrypoint with real bash and stubs, and the chain
-adapters against a fake of the SDK calls they make. It has **not** run an evaluation on Isaac Sim, built the two
-images, started a real container, or set weights on a real chain. Do a first run on the test network or with
-`weights` (dry run) and a single test job before trusting a new setup, and read the sandbox's first output.
+scripted Docker, the pinned checkouts with real git, and the chain adapters against a fake of the SDK calls they
+make. The sandbox entrypoint is tested in the unidroid-sandbox repository. It has **not** run an evaluation on
+Isaac Sim, pulled the sandbox image, started a real container, or set weights on a real chain. Do a first run on
+the test network or with `weights` (dry run) and a single test job before trusting a new setup, and read the
+sandbox's first output.

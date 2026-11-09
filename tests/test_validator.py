@@ -308,13 +308,28 @@ def test_startup_reports_an_unreachable_platform(rig):
         rig.validator.startup()
 
 
-def test_startup_needs_docker_and_the_sandbox_image(rig):
+def test_startup_needs_docker(rig):
     rig.docker.info_error = DockerError("the Docker daemon is not reachable")
     with pytest.raises(StartupError, match="not reachable"):
         rig.validator.startup()
-    rig.docker.info_error = None
+
+
+def test_startup_pulls_a_missing_sandbox_image(rig):
     rig.docker.present = False
-    with pytest.raises(StartupError, match="sandbox image"):
+    rig.validator.startup()
+    assert ["pull", rig.cfg.sandbox.image] in rig.docker.calls
+
+
+def test_startup_refuses_a_sandbox_image_without_its_digest(rig):
+    rig.docker.digests = ["ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "f" * 64]
+    with pytest.raises(StartupError, match="pinned digest"):
+        rig.validator.startup()
+
+
+def test_startup_reports_a_failed_sandbox_pull(rig):
+    rig.docker.present = False
+    rig.docker.pull_error = DockerError("docker pull failed: denied")
+    with pytest.raises(StartupError, match="denied"):
         rig.validator.startup()
 
 

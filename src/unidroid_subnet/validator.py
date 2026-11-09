@@ -290,14 +290,23 @@ class Validator:
         assert self.docker is not None
         try:
             self.docker.info()
-            if not self.docker.image_present(self.cfg.sandbox.image):
-                raise StartupError(f"sandbox image '{self.cfg.sandbox.image}' not found; build it with "
-                                   "docker/Dockerfile.sandbox")
+            self._ensure_sandbox_image()
             if shutil.which("git") is None:
                 raise StartupError("git is not installed; pinned repositories are fetched with it")
             self._clean_leftovers()
         except DockerError as exc:
             raise StartupError(str(exc)) from exc
+
+    def _ensure_sandbox_image(self) -> None:
+        """Pull the published sandbox image when it is absent, then require that it carries the pinned digest."""
+        assert self.docker is not None
+        image = self.cfg.sandbox.image
+        digest = image.split("@", 1)[-1]
+        if not self.docker.image_present(image):
+            log.info("pulling sandbox image %s", image)
+            self.docker.pull(image, timeout=self.cfg.sandbox.pull_timeout_s)
+        if not any(str(item).endswith(digest) for item in self.docker.image_repo_digests(image)):
+            raise StartupError(f"the local sandbox image does not carry the pinned digest {digest[:19]}")
 
     def _clean_leftovers(self) -> None:
         """Containers and job directories left by a validator that died mid-job."""

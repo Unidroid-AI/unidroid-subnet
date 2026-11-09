@@ -43,18 +43,21 @@ Requires Linux, Docker with the NVIDIA container toolkit, a GPU, Python 3.11+ (o
 registered validator hotkey. The full procedure, with checks, is in [docs/validator-guide.md](docs/validator-guide.md).
 
 ```bash
-cp .env.example .env                                   # set UNIDROID_WORK_DIR and EVAL_REPO_COMMIT
-cp config/validator.example.yaml config/validator.yaml # set chain.netuid, wallet, pins
-docker compose --profile build build sandbox           # the Isaac Sim image, once
+cp .env.example .env                                   # set UNIDROID_WORK_DIR
+cp config/validator.example.yaml config/validator.yaml # set chain.netuid, wallet, pins, sandbox.image
 docker compose run --rm validator check                # config, platform subnet, Docker, sandbox image
 docker compose up -d validator
 ```
+
+`sandbox.image` is a digest of `ghcr.io/unidroid-ai/sandbox-<engine>`, published from the unidroid-sandbox
+repository (`sandbox-isaaclab`, `sandbox-mujoco`, and further versions of each). The validator pulls it. It does
+not build the image.
 
 Commands (`unidroid-validator`, or `docker compose run --rm validator …`):
 
 | Command | What it does |
 |---|---|
-| `check` | Validates the config, that the platform serves `chain.netuid`, Docker, the sandbox image and git. Changes nothing. |
+| `check` | Validates the config, that the platform serves `chain.netuid`, Docker, the sandbox digest and git. Pulls the sandbox image when it is missing. Changes nothing else. |
 | `run` | Evaluates jobs and sets weights. |
 | `weights` | Prints the weight vector from the live targets and metagraph. Add `--apply` to set it. |
 
@@ -67,6 +70,9 @@ needs no Docker and no GPU.
   operator's: `pins.repos` in the config. An unpinned repository is never evaluated. Pinned checkouts are verified
   before every use and mounted read-only.
 * **Brain images** must be pinned by digest and match `brain.image_pattern`. A tag never runs.
+* **The sandbox image** must be pinned by digest and match `sandbox.image_pattern`
+  (`ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…`). A tag never runs. The digest selects the engine and the version.
+  Every validator that sets the same digest runs the same sandbox.
 * **The brain container** has no network, a read-only root and a read-only `/submission`, no capabilities, memory and
   process limits, and a per-job `/cache`. It never sees the benchmark, the miner's token or this process's environment.
 * **The sandbox** has no network and no miner code. It installs the pinned task package and brain-comm offline from
@@ -92,7 +98,7 @@ src/unidroid_subnet/
   runtime.py      the Docker CLI and the brain/sandbox split
   validator.py    one job, the outbox, and the loops that post scores and set weights
   chain.py        the hotkey, the metagraph, and the weight vector
-docker/           sandbox image and entrypoint, validator image
+docker/           the validator image. The sandbox image is published by unidroid-sandbox
 config/           example configs
 tests/            protocol vectors and the test suite
 ```
@@ -107,8 +113,8 @@ pytest
 
 The tests need neither Docker, a GPU nor a chain node. They check the code against the platform's reference vectors
 (`tests/protocol_vectors.json`), the bundle rules against a real platform-built ZIP, the isolation flags of every
-container, every outcome of the brain/sandbox split with a scripted Docker, the pinned checkouts with real git, and
-the sandbox entrypoint with real bash and stubs. Tests that need git or bash skip when it is missing.
+container, every outcome of the brain/sandbox split with a scripted Docker, and the pinned checkouts with real git.
+The sandbox entrypoint is tested in unidroid-sandbox. Tests that need git skip when it is missing.
 
 ## License
 

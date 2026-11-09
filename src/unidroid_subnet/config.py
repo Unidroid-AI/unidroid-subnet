@@ -22,6 +22,7 @@ MODES = ("full", "weights")
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _GITHUB = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 DEFAULT_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/brain@sha256:[0-9a-f]{64}$"
+DEFAULT_SANDBOX_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/sandbox-[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}$"
 
 
 class ConfigError(ValueError):
@@ -71,11 +72,15 @@ class BrainSettings:
 
 @dataclass(frozen=True)
 class SandboxSettings:
-    image: str = "unidroid-sandbox:isaacsim6.1-lab3.0"
+    """The published sandbox image. A tag never runs: ``image`` is ``ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…``."""
+
+    image: str
+    image_pattern: str = DEFAULT_SANDBOX_IMAGE_PATTERN
     memory: str = "32g"
     shm_size: str = "8g"
     pids_limit: int = 4096
     network: str = "none"  # change only to a restricted network you operate; the default has no network
+    pull_timeout_s: int = 7200
 
 
 @dataclass(frozen=True)
@@ -190,7 +195,8 @@ def parse_config(data: object) -> Config:
                                                     "min_free_gb", "fetch_attempts"))
     brain = _take(top.get("brain"), "brain", ("image_pattern", "memory", "pids_limit", "replicas",
                                               "check_timeout_s", "pull_timeout_s"))
-    sandbox = _take(top.get("sandbox"), "sandbox", ("image", "memory", "shm_size", "pids_limit", "network"))
+    sandbox = _take(top.get("sandbox"), "sandbox", ("image", "image_pattern", "memory", "shm_size", "pids_limit",
+                                                   "network", "pull_timeout_s"))
 
     mode = top.get("mode", "full")
     if mode not in MODES:
@@ -206,6 +212,18 @@ def parse_config(data: object) -> Config:
         re.compile(pattern)
     except (re.error, TypeError) as exc:
         raise ConfigError(f"brain.image_pattern is not a regular expression: {exc}") from exc
+    sandbox_pattern = sandbox.get("image_pattern", DEFAULT_SANDBOX_IMAGE_PATTERN)
+    if not isinstance(sandbox_pattern, str) or not sandbox_pattern.strip():
+        raise ConfigError("sandbox.image_pattern must be a non-empty string")
+    try:
+        sandbox_re = re.compile(sandbox_pattern)
+    except re.error as exc:
+        raise ConfigError(f"sandbox.image_pattern is not a regular expression: {exc}") from exc
+    if "image" not in sandbox:
+        raise ConfigError("sandbox.image is required")
+    sandbox_image = _text(sandbox["image"], "sandbox.image")
+    if sandbox_re.fullmatch(sandbox_image) is None:
+        raise ConfigError("sandbox.image must be pinned by digest (ghcr.io/unidroid-ai/sandbox-<engine>@sha256:...)")
 
     return Config(
         api_url=_text(api.get("url", "https://api.unidroid.ai"), "api.url").rstrip("/"),
@@ -239,11 +257,14 @@ def parse_config(data: object) -> Config:
                                        integer=True)),
         ),
         sandbox=SandboxSettings(
-            image=_text(sandbox.get("image", SandboxSettings.image), "sandbox.image"),
+            image=sandbox_image,
+            image_pattern=sandbox_pattern,
             memory=_text(sandbox.get("memory", "32g"), "sandbox.memory"),
             shm_size=_text(sandbox.get("shm_size", "8g"), "sandbox.shm_size"),
             pids_limit=int(_number(sandbox.get("pids_limit", 4096), "sandbox.pids_limit", minimum=64, integer=True)),
             network=_text(sandbox.get("network", "none"), "sandbox.network"),
+            pull_timeout_s=int(_number(sandbox.get("pull_timeout_s", 7200), "sandbox.pull_timeout_s", minimum=60,
+                                       integer=True)),
         ),
         pins=parse_pins(top.get("pins")),
     )

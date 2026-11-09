@@ -13,12 +13,14 @@ from unidroid_subnet.config import ConfigError, load_config, normalize_repo_url,
 
 TASK = "https://github.com/Unidroid-AI/task-franka-tabletop"
 EVAL = "https://github.com/Unidroid-AI/isaac-eval"
+SANDBOX_IMAGE = "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "0" * 64
 
 
 def minimal(**overrides):
     data = {
         "chain": {"netuid": 49},
         "runtime": {"work_dir": "/var/lib/unidroid"},
+        "sandbox": {"image": SANDBOX_IMAGE},
         "pins": {"brain_comm_commit": "1" * 40, "repos": {TASK: "2" * 40, EVAL: "3" * 40}},
     }
     data.update(overrides)
@@ -131,11 +133,30 @@ def test_modes_and_numbers_are_validated():
 def test_a_bad_image_pattern_is_an_error():
     with pytest.raises(ConfigError, match="regular expression"):
         parse_config(minimal(brain={"image_pattern": "("}))
+    with pytest.raises(ConfigError, match="regular expression"):
+        parse_config(minimal(sandbox={"image": SANDBOX_IMAGE, "image_pattern": "("}))
+
+
+def test_the_sandbox_image_must_be_a_published_digest():
+    cfg = parse_config(minimal())
+    assert cfg.sandbox.image == SANDBOX_IMAGE
+    assert cfg.sandbox.image_pattern == config.DEFAULT_SANDBOX_IMAGE_PATTERN
+    with pytest.raises(ConfigError, match="sandbox.image is required"):
+        parse_config(minimal(sandbox={}))
+    for image in ("ghcr.io/unidroid-ai/sandbox-mujoco@sha256:" + "a" * 64,
+                  "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "b" * 64):
+        assert parse_config(minimal(sandbox={"image": image})).sandbox.image == image
+    for image in ("unidroid-sandbox:isaacsim6.1-lab3.0", "ghcr.io/unidroid-ai/sandbox-isaaclab:latest",
+                  "ghcr.io/unidroid-ai/sandbox@sha256:" + "a" * 64, "ghcr.io/evil/sandbox-mujoco@sha256:" + "a" * 64,
+                  "ghcr.io/unidroid-ai/sandbox-IsaacLab@sha256:" + "a" * 64,
+                  "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "a" * 63):
+        with pytest.raises(ConfigError, match="pinned by digest"):
+            parse_config(minimal(sandbox={"image": image}))
 
 
 def test_host_work_dir_and_overrides():
     cfg = parse_config(minimal(runtime={"work_dir": "/work", "host_work_dir": "/srv/work", "gpus": '"device=0,1"'},
-                               brain={"replicas": 2}, sandbox={"network": "unidroid-restricted"}))
+                               brain={"replicas": 2}, sandbox={"image": SANDBOX_IMAGE, "network": "unidroid-restricted"}))
     assert cfg.runtime.host_work_dir == Path("/srv/work") and cfg.runtime.gpus == '"device=0,1"'
     assert cfg.brain.replicas == 2 and cfg.sandbox.network == "unidroid-restricted"
 

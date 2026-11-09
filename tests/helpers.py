@@ -20,6 +20,7 @@ HEX_A = "a" * 40
 HEX_B = "b" * 40
 HEX_C = "c" * 40
 IMAGE = "ghcr.io/unidroid-ai/brain@sha256:" + "d" * 64
+SANDBOX_IMAGE = "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "e" * 64
 TASK_REPO = "https://github.com/Unidroid-AI/task-franka-tabletop"
 EVAL_REPO = "https://github.com/Unidroid-AI/isaac-eval"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -222,6 +223,7 @@ def make_config(work_dir: Path, **sections):
     data = {
         "chain": {"netuid": 49},
         "runtime": {"work_dir": str(work_dir), "min_free_gb": 0},
+        "sandbox": {"image": SANDBOX_IMAGE},
         "pins": {"brain_comm_commit": HEX_A, "eval_timeout_s": 600,
                  "repos": {TASK_REPO: HEX_B, EVAL_REPO: HEX_C}},
     }
@@ -268,7 +270,8 @@ class FakeDocker:
         self.logs_text = ""
         self.present = True
         self.pull_error = None
-        self.digests = [IMAGE.split("@")[0] + "@" + IMAGE.split("@")[1]]
+        # None: the inspected ref is its own digest. Tests that refuse a digest set this list.
+        self.digests = None
         self.scrub = Result(0, "", "")
         self.leftovers: list[str] = []
         self.info_error = None
@@ -308,6 +311,8 @@ class FakeDocker:
         return self.present
 
     def image_repo_digests(self, ref):
+        if self.digests is None:
+            return [ref] if isinstance(ref, str) and "@" in ref else []
         return self.digests
 
     def pull(self, ref, *, timeout):

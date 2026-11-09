@@ -52,6 +52,7 @@ def config_file(tmp_path):
     path = tmp_path / "validator.yaml"
     path.write_text(yaml.safe_dump({
         "chain": {"netuid": 49}, "runtime": {"work_dir": str(tmp_path / "work")},
+        "sandbox": {"image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "e" * 64},
         "pins": {"brain_comm_commit": "1" * 40, "repos": {"https://github.com/Unidroid-AI/isaac-eval": "2" * 40}}}))
     return path
 

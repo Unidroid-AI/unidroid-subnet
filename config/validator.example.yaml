@@ -46,11 +46,14 @@ brain:
   pull_timeout_s: 3600
 
 sandbox:
-  image: unidroid-sandbox:isaacsim6.1-lab3.0   # built from docker/Dockerfile.sandbox
+  # REQUIRED. The digest of one published sandbox, for example sandbox-isaaclab or sandbox-mujoco.
+  # A tag never runs. The digest selects the engine and the version.
+  image: ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:0000000000000000000000000000000000000000000000000000000000000000
   memory: 32g
   shm_size: 8g
   pids_limit: 4096
   network: none                                # leave it: the sandbox needs no network
+  pull_timeout_s: 7200                         # pulling the image the first time
 
 # Commits this validator trusts. The platform stores repository links without a commit, so the commit that runs is
 # YOUR choice: pin one you have reviewed. A job whose repository is not listed here is not evaluated (it waits,

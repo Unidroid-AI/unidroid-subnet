@@ -227,6 +227,9 @@ def sandbox_command(cfg: Config, name: str, *, benchmark_id: str, socket_dir: st
                     out_dir: str, task: str, evaluator: str, comm: str, benchmark: str) -> list[str]:
     """Isaac Sim/Lab and ``isaac-eval``: GPU, the private benchmark, pinned sources read-only, no miner code.
 
+    ``cfg.sandbox.image`` is a published digest (``ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…``). The entrypoint in that
+    image installs the mounted task package and brain-comm offline and runs the mounted isaac-eval.
+
     ``DAC_READ_SEARCH`` is the one capability kept, because Isaac Sim resolves symlinks inside its own install.
     """
     return [
