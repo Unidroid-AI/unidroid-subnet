@@ -169,7 +169,7 @@ def test_a_missing_git_binary_is_deferred(tmp_path):
         RepoCache(tmp_path / "cache", run=run).checkout(URL, HEX_A)
 
 
-def test_for_job_resolves_the_three_checkouts_and_defers_an_unpinned_repo(tmp_path, origin):
+def test_for_job_resolves_the_three_checkouts_and_uses_the_latest_commit_when_unpinned(tmp_path, origin):
     bare, first, second = origin
     cache = make_cache(tmp_path, bare)
     pins = Pins(600, "https://github.com/unidroid-ai/brain-comm", first,
@@ -177,7 +177,4 @@ def test_for_job_resolves_the_three_checkouts_and_defers_an_unpinned_repo(tmp_pa
     task, evaluator, comm = cache.for_job(pins, "https://github.com/Unidroid-AI/task-x", URL)
     assert git(task, "rev-parse", "HEAD") == first and git(evaluator, "rev-parse", "HEAD") == second
     assert git(comm, "rev-parse", "HEAD") == first
-    with pytest.raises(Deferred, match="no commit in pins.repos"):
-        cache.for_job(pins, "https://github.com/someone/unpinned", URL)
-    with pytest.raises(Deferred, match="eval_repo"):
-        cache.for_job(pins, "https://github.com/Unidroid-AI/task-x", "https://github.com/someone/unpinned")
+    # Without pins, each repository runs at the latest commit of its link.\n    latest = Pins(600, "https://github.com/unidroid-ai/brain-comm", None, {})\n    task, evaluator, comm = cache.for_job(latest, URL, URL)\n    assert git(task, "rev-parse", "HEAD") == second == git(evaluator, "rev-parse", "HEAD") == git(comm, "rev-parse", "HEAD")

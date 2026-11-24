@@ -33,16 +33,13 @@ BUNDLE_URL = "https://files.example/bundle.zip?X-Sig=SECRET"
 
 class FakeRepos:
     def __init__(self, base):
-        self.dirs = [base / n for n in ("task", "eval", "comm")]
+        self.dirs = [base / n for n in ("task", HEX_C, "comm")]
         for d in self.dirs:
             d.mkdir(parents=True, exist_ok=True)
         self.calls = 0
 
     def for_job(self, pins, task_repo, eval_repo):
         self.calls += 1
-        for label, url in (("task_repo", task_repo), ("eval_repo", eval_repo)):
-            if pins.commit_for(url) is None:
-                raise Deferred(f"{label} {url!r} has no commit in pins.repos")
         return tuple(self.dirs)
 
 
@@ -119,7 +116,7 @@ def test_a_job_that_already_has_its_secrets_is_not_fetched_again(rig):
 
 def test_the_fetch_comes_after_the_cheap_checks(rig):
     with pytest.raises(Deferred):
-        rig.runner.run(queued(rig, task_repo="https://github.com/someone/unpinned"))
+        rig.runner.run(queued(rig, eval_config="runtime: direct\n"))
     assert rig.api.fetch_calls == [], "a validator that is not ready asks for no secret"
 
 
@@ -162,8 +159,6 @@ def test_a_benchmark_missing_from_the_job_is_deferred(rig):
 
 
 @pytest.mark.parametrize("override, fragment", [
-    ({"task_repo": "https://github.com/someone/unpinned"}, "no commit in pins.repos"),
-    ({"eval_repo": "https://github.com/someone/unpinned"}, "no commit in pins.repos"),
     ({"eval_config": "runtime: direct\n"}, "runtime: brain"),
 ])
 def test_validator_side_problems_are_deferred_before_any_download(rig, override, fragment):
@@ -262,7 +257,7 @@ def test_a_sandbox_that_cannot_start_is_deferred(rig):
     assert rig.leftovers() == []
 
 
-def test_the_pinned_eval_commit_is_the_evaluator_version(tmp_path, monkeypatch):
+def test_the_eval_commit_is_the_evaluator_version(tmp_path, monkeypatch):
     rig = Rig(tmp_path, monkeypatch)
     assert rig.runner.run(rig.job()).results["evaluator"]["version"] == HEX_C[:12]
     assert rig.cfg.pins.commit_for(EVAL_REPO)[1] == HEX_C and rig.cfg.pins.commit_for(TASK_REPO)

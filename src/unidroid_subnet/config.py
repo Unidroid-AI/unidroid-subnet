@@ -49,8 +49,8 @@ class Pins:
 
     eval_timeout_s: int
     brain_comm_repo: str
-    brain_comm_commit: str
-    repos: dict[str, str]  # normalized repository URL -> commit
+    brain_comm_commit: str | None  # None: the latest commit of brain_comm_repo
+    repos: dict[str, str]  # optional freeze, normalized URL -> commit; other repositories run at their latest commit
 
     def commit_for(self, url: object) -> tuple[str, str] | None:
         """(normalized URL, commit) for a repository the job names, or None when it is not pinned."""
@@ -111,7 +111,7 @@ class Config:
     sandbox: SandboxSettings
     pins: Pins
     extra: dict[str, Any] = field(default_factory=dict)
-    api_key: str | None = field(default=None, repr=False)  # api.key, or UNIDROID_API_KEY
+    api_key: str | None = field(default=None, repr=False)  # api.key
 
     @property
     def cache_dir(self) -> Path:
@@ -159,15 +159,12 @@ def _commit(value: object, where: str) -> str:
 
 def parse_pins(data: object) -> Pins:
     raw = _take(data, "pins", ("eval_timeout_s", "brain_comm_repo", "brain_comm_commit", "repos"))
-    for required in ("brain_comm_commit", "repos"):
-        if required not in raw:
-            raise ConfigError(f"pins.{required} is required")
     brain_comm_repo = normalize_repo_url(raw.get("brain_comm_repo", "https://github.com/Unidroid-AI/brain-comm"))
     if brain_comm_repo is None:
         raise ConfigError("pins.brain_comm_repo must be https://github.com/<org>/<repo>")
-    repos_raw = raw["repos"]
-    if not isinstance(repos_raw, dict) or not repos_raw:
-        raise ConfigError("pins.repos must map each task_repo and eval_repo URL to a commit")
+    repos_raw = raw.get("repos") or {}
+    if not isinstance(repos_raw, dict):
+        raise ConfigError("pins.repos must map a repository URL to a commit")
     repos: dict[str, str] = {}
     for url, commit in repos_raw.items():
         normalized = normalize_repo_url(url)
@@ -179,7 +176,8 @@ def parse_pins(data: object) -> Pins:
     return Pins(
         eval_timeout_s=int(_number(raw.get("eval_timeout_s", 7200), "pins.eval_timeout_s", minimum=60, integer=True)),
         brain_comm_repo=brain_comm_repo,
-        brain_comm_commit=_commit(raw["brain_comm_commit"], "pins.brain_comm_commit"),
+        brain_comm_commit=(_commit(raw["brain_comm_commit"], "pins.brain_comm_commit")
+                           if raw.get("brain_comm_commit") else None),
         repos=repos,
     )
 
@@ -204,8 +202,6 @@ def parse_config(data: object) -> Config:
         raise ConfigError(f"mode must be one of {', '.join(MODES)}")
     if "netuid" not in chain:
         raise ConfigError("chain.netuid is required: it must be the subnet the platform serves")
-    if "work_dir" not in runtime:
-        raise ConfigError("runtime.work_dir is required")
     host_work = runtime.get("host_work_dir")
 
     pattern = brain.get("image_pattern", DEFAULT_IMAGE_PATTERN)
@@ -240,7 +236,7 @@ def parse_config(data: object) -> Config:
         jobs_limit=int(_number(polling.get("jobs_limit", 5), "polling.jobs_limit", minimum=1, integer=True)),
         weights_interval_s=_number(weights.get("interval_s", 1800), "weights.interval_s", minimum=60),
         runtime=RuntimeSettings(
-            work_dir=Path(_text(runtime["work_dir"], "runtime.work_dir")),
+            work_dir=Path(_text(runtime.get("work_dir", "/var/lib/unidroid-validator"), "runtime.work_dir")),
             host_work_dir=Path(_text(host_work, "runtime.host_work_dir")) if host_work else None,
             gpus=_text(runtime.get("gpus", "all"), "runtime.gpus"),
             max_weights_gb=_number(runtime.get("max_weights_gb", 100.0), "runtime.max_weights_gb", minimum=0.1),

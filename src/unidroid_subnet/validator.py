@@ -207,9 +207,8 @@ class JobRunner:
                 label=label, job_dir=job_dir, submission=prepared.submission, eval_config=job.eval_config, view=view,
                 brain_image=job.brain.image, task=task, evaluator=evaluator, comm=comm, benchmark=benchmark_dir))
             evaluation = load_evaluation(evaluation_file)
-            pinned = self.cfg.pins.commit_for(job.eval_repo)
             results, score = build_results(evaluation, prepared.attestation,
-                                           evaluator_version=(pinned[1][:12] if pinned else ""))
+                                           evaluator_version=evaluator.name[:12])
         except JobFailure as failure:
             return self._refuse(job, failure)
         except DockerError as exc:

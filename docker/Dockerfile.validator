@@ -5,7 +5,7 @@
 # It needs no GPU itself.
 #
 # Mounting docker.sock gives this container control of the host's Docker. Run it on a machine you dedicate to
-# validating, and read docs/validator-guide.md (Security) first.
+# validating.
 
 FROM python:3.12-slim
 

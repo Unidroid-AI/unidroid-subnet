@@ -1,4 +1,4 @@
-# Copyright (c) 2026, Unidroid
+﻿# Copyright (c) 2026, Unidroid
 # All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -180,15 +181,31 @@ class RepoCache:
                 path.chmod(0o755 if executable else 0o644)
         return final
 
+    def latest_commit(self, normalized: str) -> str:
+        """The commit at the head of the repository's default branch."""
+        out = self._git(["ls-remote", normalized + ".git", "HEAD"])
+        commit = out.split()[0] if out else ""
+        if not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise Deferred(f"{normalized}: cannot read the latest commit")
+        return commit
+
+    def resolve(self, pins: Pins, url: str) -> tuple[str, str]:
+        """(normalized URL, commit): the operator's pin when there is one, else the latest commit of the link."""
+        pinned = pins.commit_for(url)
+        if pinned is not None:
+            return pinned
+        normalized = normalize_repo_url(url)
+        if normalized is None:
+            raise Deferred(f"repository link {url!r} is not https://github.com/<org>/<repo>")
+        return normalized, self.latest_commit(normalized)
+
     def for_job(self, pins: Pins, task_repo: str, eval_repo: str) -> tuple[Path, Path, Path]:
-        """(task package, isaac-eval, brain-comm) at the validator's pins. ``Deferred`` for an unpinned repository."""
-        resolved = []
-        for label, url in (("task_repo", task_repo), ("eval_repo", eval_repo)):
-            pinned = pins.commit_for(url)
-            if pinned is None:
-                raise Deferred(f"{label} {url!r} has no commit in pins.repos; add it to the validator config")
-            resolved.append(pinned)
-        task = self.checkout(*resolved[0])
-        evaluator = self.checkout(*resolved[1])
-        comm = self.checkout(pins.brain_comm_repo, pins.brain_comm_commit)
+        """(task package, isaac-eval, brain-comm). The repositories come from the challenge; each runs at the latest
+        commit of its link unless ``pins`` freezes it."""
+        task = self.checkout(*self.resolve(pins, task_repo))
+        evaluator = self.checkout(*self.resolve(pins, eval_repo))
+        if pins.brain_comm_commit:
+            comm = self.checkout(pins.brain_comm_repo, pins.brain_comm_commit)
+        else:
+            comm = self.checkout(*self.resolve(pins, pins.brain_comm_repo))
         return task, evaluator, comm

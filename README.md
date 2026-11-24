@@ -1,4 +1,4 @@
-# unidroid-subnet
+﻿# unidroid-subnet
 
 The Unidroid validator. It scores miners' brain submissions and sets chain weights.
 
@@ -44,7 +44,7 @@ registered validator hotkey.
 
 ```bash
 cp .env.example .env                                   # set UNIDROID_WORK_DIR
-cp config/validator.example.yaml config/validator.yaml # set chain.netuid, wallet, pins, sandbox.image
+cp config/validator.example.yaml config/validator.yaml # set api.key, wallet (and netuid, sandbox.image)
 docker compose run --rm validator check                # config, platform subnet, Docker, sandbox image
 docker compose up -d validator
 ```
@@ -65,9 +65,9 @@ Commands (`unidroid-validator`, or `docker compose run --rm validator …`):
 
 * **Repositories.** The platform stores `task_repo` and `eval_repo` as links without a commit, so each job uses the
   latest commit of the link it names (the commit is logged and recorded as the evaluator version). brain-comm runs at
-  `UNIDROID_BRAIN_COMM_COMMIT`. An operator who wants to freeze a repository can pin it under `pins.repos` in the
+  the latest commit of its repository. An operator who wants to freeze a repository can pin it under `pins.repos` in the
   config. Checkouts are verified before every use and mounted read-only.
-* **API key and hotkey.** `UNIDROID_API_KEY` (in `.env`, so keep that file private; `api.key` in the yaml also works) authorises reading the queue of
+* **API key and hotkey.** `api.key` in `config/validator.yaml` (keep that file private) authorises reading the queue of
   submissions to evaluate, which carries no secret. It is sent only for that request. Everything that releases a
   secret is signed with the hotkey: fetching one submission (the miner's token and bundle link) and downloading the
   benchmark. A result is not signed as a request; its payload is.

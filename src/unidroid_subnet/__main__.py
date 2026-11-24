@@ -45,9 +45,9 @@ def setup_logging(level: str) -> None:
 
 def build(cfg: Config) -> Validator:
     signer = HotkeySigner(cfg.wallet_name, cfg.wallet_hotkey, cfg.wallet_path)
-    api_key = cfg.api_key or os.environ.get("UNIDROID_API_KEY", "").strip() or None
+    api_key = cfg.api_key
     if cfg.mode == "full" and not api_key:
-        raise StartupError("no Unidroid API key: set UNIDROID_API_KEY (or api.key in the config). It is needed to "
+        raise StartupError("no Unidroid API key: set api.key in the config. It is needed to "
                            "read the queue of submissions to evaluate")
     api = Api(cfg.api_url, signer, timeout=cfg.api_timeout_s, api_key=api_key)
     chain = BittensorChain(cfg.network, cfg.netuid, signer.wallet)

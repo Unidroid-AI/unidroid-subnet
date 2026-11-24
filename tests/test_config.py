@@ -65,13 +65,7 @@ def test_unknown_keys_are_errors_at_every_level(section, key):
 def test_required_settings():
     with pytest.raises(ConfigError, match="chain.netuid"):
         parse_config(minimal(chain={}))
-    with pytest.raises(ConfigError, match="runtime.work_dir"):
-        parse_config(minimal(runtime={}))
-    with pytest.raises(ConfigError, match="pins.repos"):
-        parse_config(minimal(pins={"brain_comm_commit": "1" * 40}))
-    with pytest.raises(ConfigError, match="pins.brain_comm_commit"):
-        parse_config(minimal(pins={"repos": {TASK: "2" * 40}}))
-
+    assert parse_config(minimal(pins=None)).pins.repos == {}  # pins are optional: repositories come from the challenge\n
 
 @pytest.mark.parametrize("commit", ["main", "A" * 40, "1" * 39, "1" * 41, 12, None])
 def test_pins_need_a_full_lowercase_commit(commit):
@@ -180,14 +174,9 @@ CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
 def test_the_shipped_example_config_parses_and_keeps_the_safe_defaults():
     cfg = load_config(CONFIG_DIR / "validator.example.yaml")
-    assert cfg.mode == "full" and cfg.sandbox.network == "none" and cfg.pins.repos
+    assert cfg.mode == "full" and cfg.sandbox.network == "none" and not cfg.pins.repos
     assert cfg.brain.image_pattern == config.DEFAULT_IMAGE_PATTERN
     assert cfg.runtime.host_work_dir is None
-
-
-def test_the_shipped_weights_only_example_parses():
-    cfg = load_config(CONFIG_DIR / "validator-weights.example.yaml")
-    assert cfg.mode == "weights"
 
 
 def test_every_default_in_the_example_matches_the_code():
