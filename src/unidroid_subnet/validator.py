@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import protocol
-from .api import Api, ApiError, Job, Signer, parse_job, sign_result
+from .api import Api, ApiError, Job, Signer, needs_grant, parse_job, sign_result, with_grant
 from .chain import Chain, ChainError, TargetsError, compute_weights, describe, parse_targets
 from .config import Config
 from .errors import Deferred, Failed, JobFailure, TransientFetch, Unavailable, sanitize
@@ -163,6 +163,22 @@ class JobRunner:
             raise Deferred(f"only {free:.0f} GB free in the work directory; {self.cfg.runtime.min_free_gb:g} GB "
                            "are required", retry_after_s=600)
 
+    def _grant(self, job: Job) -> Job:
+        """``job`` with the miner's token and bundle link, from one signed fetch. Raises ``Deferred``."""
+        if not needs_grant(job):
+            return job
+        try:
+            grant = self.api.fetch(job.submission_id)
+        except ApiError as exc:
+            if exc.status in (404, 409):
+                # No longer open for this hotkey (the phase ended, or it already has a result): skip it and
+                # look at the queue again later.
+                raise Deferred(f"job {job.job_id} is no longer open: {exc.detail}", retry_after_s=300) from exc
+            if exc.status == 429:
+                raise Deferred(f"fetch limit reached: {exc.detail}", retry_after_s=600) from exc
+            raise Deferred(f"job {job.job_id}: fetch failed: {exc}") from exc
+        return with_grant(job, grant)
+
     def run(self, job: Job) -> Outcome:
         """Evaluate one job. Returns the outcome to post. Raises ``Deferred`` when nothing should be posted."""
         view = parse_eval_config(job.eval_config)
@@ -183,6 +199,8 @@ class JobRunner:
         job_dir = self.cfg.jobs_dir / label
         job_dir.mkdir(parents=True, exist_ok=True)
         try:
+            # The miner's token and the bundle link are fetched last, so the short-lived link is fresh.
+            job = self._grant(job)
             prepared = prepare_submission(job, job_dir, self.api, max_weights_gb=self.cfg.runtime.max_weights_gb,
                                           hf=self.hf)
             evaluation_file = self.runtime.evaluate(EvalInputs(
@@ -287,6 +305,13 @@ class Validator:
                  platform.get("network"), self.signer.ss58)
         if self.cfg.mode != "full":
             return
+        try:  # the API key and the hotkey are checked together: the queue is what they are for
+            self.api.queue(1)
+        except ApiError as exc:
+            if exc.status in (401, 403):
+                raise StartupError(f"the platform refused the API key or the hotkey {self.signer.ss58}: "
+                                   f"{exc.detail}") from exc
+            raise StartupError(f"cannot read {self.cfg.api_url}/v1/validator/queue: {exc}") from exc
         assert self.docker is not None
         try:
             self.docker.info()
@@ -361,7 +386,7 @@ class Validator:
     def _next_job(self) -> Job | None:
         assert self.runner is not None
         now = self._monotonic()
-        for raw in self.api.jobs(self.cfg.jobs_limit):
+        for raw in self.api.queue(self.cfg.jobs_limit):  # in the order the platform wants them evaluated
             try:
                 job = parse_job(raw)
             except Deferred as exc:

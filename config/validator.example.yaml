@@ -7,6 +7,8 @@
 api:
   url: https://api.unidroid.ai
   timeout_s: 60
+  # The Unidroid API key is read from UNIDROID_API_KEY (.env), so this file stays free of secrets. Setting
+  # `key:` here also works, but then keep this file private.
 
 wallet:
   name: default            # the wallet that holds your validator hotkey

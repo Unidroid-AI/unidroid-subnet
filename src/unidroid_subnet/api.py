@@ -3,13 +3,22 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The platform: hotkey-signed requests, and the job a request returns (PROTOCOL.md sections 4, 5 and 7).
+"""The platform and the job it hands out (PROTOCOL.md sections 4, 5 and 7).
 
-``Api`` signs every request with the validator hotkey. Downloads from presigned links go through ``download_to``
-on a client that sends none of the validator's headers.
+How each request is authenticated:
 
-A job carries the miner's Hugging Face read token and a short-lived bundle link. Both are secrets: they have
-``repr=False`` so a log line or a traceback cannot print them, and they live in memory only.
+* ``queue``: the Unidroid API key plus the validator hotkey's address. It lists what to evaluate and carries no secret.
+* ``fetch`` and ``benchmark_download``: signed with the validator hotkey. They release a miner's token and
+  bundle link, and a benchmark link.
+* ``post_result``: not signed as a request. The result's own payload is signed (``sign_result``).
+* ``platform`` and ``weight_targets``: public.
+
+Downloads from presigned links go through ``download_to`` on a client that sends none of the validator's
+headers.
+
+A queue entry becomes a ``Job``; ``fetch`` then adds the miner's Hugging Face read token and a short-lived
+bundle link. Both are secrets: they have ``repr=False`` so a log line or a traceback cannot print them, and
+they live in memory only.
 """
 
 from __future__ import annotations
@@ -19,7 +28,7 @@ import json
 import secrets
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote, unquote, urlencode
@@ -57,10 +66,12 @@ def _detail(resp: httpx.Response) -> str:
 
 class Api:
     def __init__(self, base_url: str, signer: Signer, *, timeout: float = 60.0,
-                 transport: httpx.BaseTransport | None = None):
+                 transport: httpx.BaseTransport | None = None, api_key: str | None = None):
         self.base = base_url.rstrip("/")
         self.signer = signer
+        self._api_key = api_key
         self._sign_lock = threading.Lock()
+        # The API key is sent only where it is used (the queue), never as a default header.
         self.client = httpx.Client(base_url=self.base, timeout=timeout, transport=transport,
                                    headers={"User-Agent": f"unidroid-subnet/{__version__}"})
         # Presigned links are credentials of their own: no Unidroid headers, redirects allowed.
@@ -74,13 +85,19 @@ class Api:
     # ---------------------------------------------------------------- transport
 
     def request(self, method: str, path: str, *, params: dict[str, Any] | None = None,
-                body: Any = None, signed: bool = True) -> Any:
-        """One API call. ``path`` is the decoded path; it is percent-encoded on the wire and signed decoded,
-        which is how the server recomputes the message."""
+                body: Any = None, signed: bool = False, api_key: bool = False) -> Any:
+        """One API call. Unauthenticated unless ``signed`` (hotkey signature) or ``api_key`` (Bearer key).
+
+        ``path`` is the decoded path; it is percent-encoded on the wire and signed decoded, which is how the
+        server recomputes the message."""
         query = urlencode(params) if params else ""
         raw_body = protocol.canonical_json(body) if body is not None else b""
         wire = quote(path, safe="/-._~:@!$&'()*+,;=") + (f"?{query}" if query else "")
         headers = {"Content-Type": "application/json"} if body is not None else {}
+        if api_key:
+            if not self._api_key:
+                raise ApiError(0, "api.key is not set")
+            headers["Authorization"] = f"Bearer {self._api_key}"
         if signed:
             timestamp = int(time.time())
             nonce = secrets.token_hex(16)
@@ -101,17 +118,24 @@ class Api:
     # ---------------------------------------------------------------- endpoints
 
     def platform(self) -> dict:
-        return self.request("GET", "/v1/platform", signed=False)
+        return self.request("GET", "/v1/platform")
 
-    def jobs(self, limit: int) -> list[dict]:
-        data = self.request("GET", "/v1/validator/jobs", params={"limit": limit})
-        jobs = data.get("jobs") if isinstance(data, dict) else None
-        if not isinstance(jobs, list):
-            raise ApiError(0, "the jobs response has no 'jobs' list")
-        return jobs
+    def queue(self, limit: int) -> list[dict]:
+        """What this hotkey should evaluate next, in the order to evaluate it. No secrets."""
+        data = self.request("GET", "/v1/validator/queue", params={"hotkey": self.signer.ss58, "limit": limit},
+                            api_key=True)
+        queue = data.get("queue") if isinstance(data, dict) else None
+        if not isinstance(queue, list):
+            raise ApiError(0, "the queue response has no 'queue' list")
+        return queue
+
+    def fetch(self, submission_id: int) -> dict:
+        """The miner's Hugging Face read token and a bundle link for one submission. Signed, and recorded."""
+        return self.request("POST", f"/v1/validator/submissions/{submission_id}/fetch",
+                            body={"bundle": True, "token": True}, signed=True)
 
     def benchmark_download(self, benchmark_id: str) -> dict:
-        return self.request("GET", f"/v1/benchmarks/{benchmark_id}/download")
+        return self.request("GET", f"/v1/benchmarks/{benchmark_id}/download", signed=True)
 
     def post_result(self, payload: dict, signature: str, results: dict | None, error: str | None) -> dict:
         body: dict[str, Any] = {"payload": payload, "signature": signature}
@@ -122,7 +146,7 @@ class Api:
         return self.request("POST", "/v1/validator/results", body=body)
 
     def weight_targets(self) -> dict:
-        return self.request("GET", "/v1/weights/targets", signed=False)
+        return self.request("GET", "/v1/weights/targets")
 
     # ---------------------------------------------------------------- downloads
 
@@ -131,7 +155,7 @@ class Api:
         digest = hashlib.sha256()
         size = 0
         try:
-            with self.raw.stream("GET", url) as resp:
+            with self.raw.stream("GET", url) as resp:  # the link is the credential: nothing else is sent
                 if resp.status_code >= 400:
                     raise ApiError(resp.status_code, "the download link was refused or has expired")
                 with target.open("wb") as out:
@@ -214,8 +238,36 @@ def _str(raw: dict, key: str, where: str = "job") -> str:
     return value
 
 
+def needs_grant(job: Job) -> bool:
+    """True for a queue entry: it has a bundle but no link to download it yet."""
+    return job.bundle is not None and not job.bundle.url
+
+
+def with_grant(job: Job, grant: object) -> Job:
+    """``job`` with the secrets ``fetch`` returned: the miner's token and the bundle link.
+
+    The grant must describe the same submission and bundle as the queue entry. A mismatch is the platform's
+    problem, so it raises ``Deferred``.
+    """
+    if not isinstance(grant, dict) or job.bundle is None:
+        raise Deferred(f"job {job.job_id}: the fetch response is not usable")
+    ref = grant.get("bundle")
+    if not isinstance(ref, dict) or not isinstance(ref.get("url"), str) or not ref["url"]:
+        raise Deferred(f"job {job.job_id}: the fetch response has no bundle link")
+    if grant.get("submission_id") != job.submission_id:
+        raise Deferred(f"job {job.job_id}: the fetch response is for another submission")
+    for key in ("sha256", "agent_yaml_sha256", "weights_digest"):
+        if str(ref.get(key) or "").lower() != getattr(job.bundle, key):
+            raise Deferred(f"job {job.job_id}: the fetched bundle's '{key}' differs from the queue's")
+    token = grant.get("hf_token")
+    return replace(job, hf_token=token if isinstance(token, str) and token else None,
+                   bundle=replace(job.bundle, url=ref["url"]))
+
+
 def parse_job(raw: object) -> Job:
-    """Validate one entry of the jobs list. A malformed job is the platform's problem, so it raises ``Deferred``."""
+    """Validate one entry of the queue. A malformed job is the platform's problem, so it raises ``Deferred``.
+
+    A queue entry has no ``hf_token`` and its bundle has no ``url``: ``with_grant`` adds them after ``fetch``."""
     if not isinstance(raw, dict):
         raise Deferred("a job is not an object")
     job_id = _str(raw, "job_id")

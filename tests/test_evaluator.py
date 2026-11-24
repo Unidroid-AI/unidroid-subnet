@@ -94,6 +94,54 @@ def test_the_job_directory_is_always_removed(rig):
     assert rig.leftovers() == []
 
 
+# ---- a queue entry has no secrets: they come from one fetch, made just before the download
+
+
+def queued(rig, **overrides):
+    """The job as the queue lists it, and the platform ready to hand out its secrets."""
+    raw = make_job(rig.sub, **overrides)
+    rig.api.jobs_response = [raw]
+    return parse_job(rig.api.queue(5)[0])
+
+
+def test_a_queue_entry_is_fetched_once_and_then_evaluated(rig):
+    job = queued(rig)
+    assert job.hf_token is None and job.bundle.url == ""
+    outcome = rig.runner.run(job)
+    assert outcome.status == "scored"
+    assert rig.api.fetch_calls == [7]
+
+
+def test_a_job_that_already_has_its_secrets_is_not_fetched_again(rig):
+    rig.runner.run(rig.job())
+    assert rig.api.fetch_calls == []
+
+
+def test_the_fetch_comes_after_the_cheap_checks(rig):
+    with pytest.raises(Deferred):
+        rig.runner.run(queued(rig, task_repo="https://github.com/someone/unpinned"))
+    assert rig.api.fetch_calls == [], "a validator that is not ready asks for no secret"
+
+
+@pytest.mark.parametrize("status, wait", [(404, 300), (409, 300), (429, 600)])
+def test_a_refused_fetch_defers_the_job_with_the_right_wait(rig, status, wait):
+    from unidroid_subnet.api import ApiError
+
+    rig.api.fetch_error = ApiError(status, "no")
+    with pytest.raises(Deferred) as exc:
+        rig.runner.run(queued(rig))
+    assert exc.value.retry_after_s == wait
+    assert rig.hf.calls == [] and rig.leftovers() == []
+
+
+def test_a_fetched_bundle_that_differs_from_the_queue_is_deferred(rig):
+    job = queued(rig)
+    rig.api.jobs_response[0]["bundle"] = {**rig.api.jobs_response[0]["bundle"], "sha256": "9" * 64}
+    with pytest.raises(Deferred, match="sha256"):
+        rig.runner.run(job)
+    assert rig.hf.calls == []
+
+
 def test_only_the_benchmark_the_eval_config_names_is_downloaded(tmp_path, monkeypatch):
     rig = Rig(tmp_path, monkeypatch)
     raw = make_job(rig.sub)

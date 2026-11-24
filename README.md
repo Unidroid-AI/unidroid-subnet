@@ -40,7 +40,7 @@ URL, a host path or anything from the private benchmark.
 ## Quick start
 
 Requires Linux, Docker with the NVIDIA container toolkit, a GPU, Python 3.11+ (only to run it outside Docker), and a
-registered validator hotkey. The full procedure, with checks, is in [docs/validator-guide.md](docs/validator-guide.md).
+registered validator hotkey.
 
 ```bash
 cp .env.example .env                                   # set UNIDROID_WORK_DIR
@@ -61,14 +61,16 @@ Commands (`unidroid-validator`, or `docker compose run --rm validator …`):
 | `run` | Evaluates jobs and sets weights. |
 | `weights` | Prints the weight vector from the live targets and metagraph. Add `--apply` to set it. |
 
-A validator that should only set weights uses `mode: weights` ([example](config/validator-weights.example.yaml)); it
-needs no Docker and no GPU.
-
 ## What it trusts and what it does not
 
-* **Pins.** The platform stores `task_repo` and `eval_repo` as links without a commit. The commit that runs is the
-  operator's: `pins.repos` in the config. An unpinned repository is never evaluated. Pinned checkouts are verified
-  before every use and mounted read-only.
+* **Repositories.** The platform stores `task_repo` and `eval_repo` as links without a commit, so each job uses the
+  latest commit of the link it names (the commit is logged and recorded as the evaluator version). brain-comm runs at
+  `UNIDROID_BRAIN_COMM_COMMIT`. An operator who wants to freeze a repository can pin it under `pins.repos` in the
+  config. Checkouts are verified before every use and mounted read-only.
+* **API key and hotkey.** `UNIDROID_API_KEY` (in `.env`, so keep that file private; `api.key` in the yaml also works) authorises reading the queue of
+  submissions to evaluate, which carries no secret. It is sent only for that request. Everything that releases a
+  secret is signed with the hotkey: fetching one submission (the miner's token and bundle link) and downloading the
+  benchmark. A result is not signed as a request; its payload is.
 * **Brain images** must be pinned by digest and match `brain.image_pattern`. A tag never runs.
 * **The sandbox image** must be pinned by digest and match `sandbox.image_pattern`
   (`ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…`). A tag never runs. The digest selects the engine and the version.
@@ -92,7 +94,7 @@ src/unidroid_subnet/
   errors.py       scored, failed, unavailable, deferred
   config.py       the validator config
   yaml_min.py     the agent.yaml parser, copied from brain-comm
-  api.py          the platform: signed requests, and the job a request returns
+  api.py          the platform: the queue, signed fetches, and the job they describe
   submission.py   the bundle rules, the Hugging Face weights, and /submission
   sources.py      the private benchmark and the pinned git checkouts
   runtime.py      the Docker CLI and the brain/sandbox split

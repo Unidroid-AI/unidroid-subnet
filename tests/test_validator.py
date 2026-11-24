@@ -71,8 +71,8 @@ class Clock:
 
 
 class Rig:
-    def __init__(self, tmp_path, *script, mode="full", **sections):
-        self.cfg = make_config(tmp_path / "work", mode=mode, **sections)
+    def __init__(self, tmp_path, *script, **sections):
+        self.cfg = make_config(tmp_path / "work", **sections)
         work_dirs(self.cfg)
         self.api = FakeApi()
         self.signer = FakeSigner()
@@ -144,7 +144,7 @@ def test_a_malformed_job_is_skipped_and_the_next_one_runs(rig):
 
 
 def test_an_unreachable_api_is_not_a_crash(rig):
-    rig.api.jobs = lambda limit: (_ for _ in ()).throw(ApiError(0, "cannot reach"))
+    rig.api.queue = lambda limit: (_ for _ in ()).throw(ApiError(0, "cannot reach"))
     assert rig.validator.poll_once() is False
 
 
@@ -308,6 +308,19 @@ def test_startup_reports_an_unreachable_platform(rig):
         rig.validator.startup()
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_startup_refuses_an_api_key_or_hotkey_the_platform_rejects(rig, status):
+    rig.api.queue = lambda limit: (_ for _ in ()).throw(ApiError(status, "hotkey is not linked to this account"))
+    with pytest.raises(StartupError, match="refused the API key or the hotkey"):
+        rig.validator.startup()
+
+
+def test_startup_reports_an_unreachable_queue(rig):
+    rig.api.queue = lambda limit: (_ for _ in ()).throw(ApiError(0, "cannot reach"))
+    with pytest.raises(StartupError, match="queue"):
+        rig.validator.startup()
+
+
 def test_startup_needs_docker(rig):
     rig.docker.info_error = DockerError("the Docker daemon is not reachable")
     with pytest.raises(StartupError, match="not reachable"):
@@ -346,12 +359,6 @@ def test_startup_removes_what_a_dead_validator_left(rig, monkeypatch):
     rig.validator.startup()
     assert rig.docker.removed == ["unidroid-brain-1-aa", "unidroid-sandbox-1-aa"]
     assert [p.name for p in rig.runner.runtime.removed] == ["1-aa"]
-
-
-def test_weights_mode_needs_no_docker(tmp_path):
-    rig = Rig(tmp_path, mode="weights")
-    rig.validator.docker = None
-    rig.validator.startup()
 
 
 # ---------------------------------------------------------------- weights
@@ -431,14 +438,7 @@ def run_for(validator, seconds=0.3):
         timer.cancel()
 
 
-def test_run_in_weights_mode_sets_weights_and_never_evaluates(tmp_path):
-    rig = Rig(tmp_path, mode="weights")
-    rig.api.targets_response = targets()
-    run_for(rig.validator)
-    assert rig.chain.set and rig.runner.jobs == []
-
-
-def test_run_in_full_mode_does_both(tmp_path, monkeypatch):
+def test_run_does_both(tmp_path, monkeypatch):
     monkeypatch.setattr(validator_module.shutil, "which", lambda name: "/usr/bin/git")
     rig = Rig(tmp_path)
     rig.api.targets_response = targets()

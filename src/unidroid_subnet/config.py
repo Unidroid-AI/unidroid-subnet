@@ -111,6 +111,7 @@ class Config:
     sandbox: SandboxSettings
     pins: Pins
     extra: dict[str, Any] = field(default_factory=dict)
+    api_key: str | None = field(default=None, repr=False)  # api.key, or UNIDROID_API_KEY
 
     @property
     def cache_dir(self) -> Path:
@@ -186,7 +187,7 @@ def parse_pins(data: object) -> Pins:
 def parse_config(data: object) -> Config:
     top = _take(data, "config", ("api", "wallet", "chain", "mode", "polling", "weights", "runtime", "brain",
                                  "sandbox", "pins"))
-    api = _take(top.get("api"), "api", ("url", "timeout_s"))
+    api = _take(top.get("api"), "api", ("url", "timeout_s", "key"))
     wallet = _take(top.get("wallet"), "wallet", ("name", "hotkey", "path"))
     chain = _take(top.get("chain"), "chain", ("network", "netuid"))
     polling = _take(top.get("polling"), "polling", ("interval_s", "jobs_limit"))
@@ -228,6 +229,7 @@ def parse_config(data: object) -> Config:
     return Config(
         api_url=_text(api.get("url", "https://api.unidroid.ai"), "api.url").rstrip("/"),
         api_timeout_s=_number(api.get("timeout_s", 60), "api.timeout_s", minimum=1),
+        api_key=_text(api["key"], "api.key") if api.get("key") else None,
         wallet_name=_text(wallet.get("name", "default"), "wallet.name"),
         wallet_hotkey=_text(wallet.get("hotkey", "default"), "wallet.hotkey"),
         wallet_path=_text(wallet["path"], "wallet.path") if wallet.get("path") else None,

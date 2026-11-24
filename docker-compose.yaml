@@ -20,6 +20,9 @@ services:
       context: .
       dockerfile: docker/Dockerfile.validator
     image: unidroid-validator:latest
+    environment:
+      # Your Unidroid API key: it reads the queue of submissions to evaluate. Keep .env private.
+      UNIDROID_API_KEY: ${UNIDROID_API_KEY:?set UNIDROID_API_KEY in .env}
     volumes:
       # Control of the host's Docker. See docs/validator-guide.md (Security).
       - /var/run/docker.sock:/var/run/docker.sock

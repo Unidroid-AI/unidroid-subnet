@@ -168,7 +168,9 @@ class FakeApi:
         self.downloads = downloads or {}
         self.posted: list[dict] = []
         self.post_error: Exception | None = None
-        self.jobs_response: list[dict] = []
+        self.jobs_response: list[dict] = []  # what the platform has to hand out, secrets included
+        self.fetch_calls: list[int] = []
+        self.fetch_error: Exception | None = None
         self.targets_response: dict = {}
         self.platform_response: dict = {"netuid": 49, "network": "finney"}
         self.benchmark_calls: list[str] = []
@@ -196,11 +198,31 @@ class FakeApi:
         self.posted.append({"payload": payload, "signature": signature, "results": results, "error": error})
         return {"evaluation_id": 1, "status": payload["status"], "stake": 0.0}
 
-    def jobs(self, limit):
-        """Like the platform: a job this validator has already posted a result for is no longer listed."""
+    def queue(self, limit):
+        """Like the platform: what this validator has not posted a result for, without any secret."""
         done = {(p["payload"]["submission_id"], p["payload"]["phase"]) for p in self.posted}
-        return [j for j in self.jobs_response
-                if not isinstance(j, dict) or (j.get("submission_id"), j.get("phase")) not in done][:limit]
+        listed = [j for j in self.jobs_response
+                  if not isinstance(j, dict) or (j.get("submission_id"), j.get("phase")) not in done][:limit]
+        out = []
+        for job in listed:
+            if isinstance(job, dict):
+                job = {k: v for k, v in job.items() if k != "hf_token"}
+                if isinstance(job.get("bundle"), dict):
+                    job["bundle"] = {k: v for k, v in job["bundle"].items() if k != "url"}
+            out.append(job)
+        return out
+
+    def fetch(self, submission_id):
+        """The secrets of one submission: the miner's token and the bundle link."""
+        from unidroid_subnet.api import ApiError
+
+        self.fetch_calls.append(submission_id)
+        if self.fetch_error is not None:
+            raise self.fetch_error
+        for job in self.jobs_response:
+            if isinstance(job, dict) and job.get("submission_id") == submission_id:
+                return {"submission_id": submission_id, "hf_token": job.get("hf_token"), "bundle": job.get("bundle")}
+        raise ApiError(404, "submission not found")
 
     def weight_targets(self):
         return self.targets_response

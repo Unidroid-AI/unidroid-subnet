@@ -15,9 +15,13 @@ from unidroid_subnet import protocol
 from unidroid_subnet.api import Api, ApiError, sign_result
 
 
-def make_api(handler):
+def make_api(handler, api_key="the-key"):
     signer = FakeSigner()
-    return Api("https://api.example/", signer, transport=httpx.MockTransport(handler)), signer
+    return Api("https://api.example/", signer, transport=httpx.MockTransport(handler), api_key=api_key), signer
+
+
+def assert_unsigned(request):
+    assert all(h not in request.headers for h in ("X-Hotkey", "X-Signature", "X-Nonce", "X-Timestamp"))
 
 
 def recomputed_message(request: httpx.Request) -> bytes:
@@ -35,12 +39,14 @@ def test_a_signed_request_carries_the_four_headers_and_a_verifiable_message():
 
     def handler(request):
         seen.append(request)
-        return httpx.Response(200, json={"jobs": []})
+        return httpx.Response(200, json={"hf_token": "t"})
 
     api, signer = make_api(handler)
-    assert api.jobs(5) == []
+    assert api.fetch(7) == {"hf_token": "t"}
     request = seen[0]
-    assert request.url.raw_path == b"/v1/validator/jobs?limit=5"
+    assert request.method == "POST" and request.url.raw_path == b"/v1/validator/submissions/7/fetch"
+    assert json.loads(request.content) == {"bundle": True, "token": True}
+    assert "Authorization" not in request.headers
     assert request.headers["X-Hotkey"] == signer.ss58
     assert abs(int(request.headers["X-Timestamp"]) - time.time()) < 5
     assert len(request.headers["X-Nonce"]) >= 16
@@ -52,28 +58,63 @@ def test_each_request_has_a_fresh_nonce():
 
     def handler(request):
         nonces.append(request.headers["X-Nonce"])
-        return httpx.Response(200, json={"jobs": []})
+        return httpx.Response(200, json={})
 
     api, _ = make_api(handler)
-    api.jobs(1)
-    api.jobs(1)
+    api.benchmark_download("b")
+    api.benchmark_download("b")
     assert nonces[0] != nonces[1]
 
 
-def test_the_body_is_sent_as_the_canonical_bytes_that_were_signed():
+def test_the_queue_uses_the_api_key_and_the_hotkey_address_but_no_signature():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"queue": [{"job_id": "1:public"}]})
+
+    api, signer = make_api(handler)
+    assert api.queue(5) == [{"job_id": "1:public"}]
+    request = seen[0]
+    assert request.url.path == "/v1/validator/queue"
+    assert dict(request.url.params) == {"hotkey": signer.ss58, "limit": "5"}
+    assert request.headers["Authorization"] == "Bearer the-key"
+    assert_unsigned(request)
+    assert not signer.signed
+
+
+def test_the_queue_needs_an_api_key():
+    api, _ = make_api(lambda r: httpx.Response(200, json={"queue": []}), api_key=None)
+    with pytest.raises(ApiError, match="api.key"):
+        api.queue(1)
+
+
+def test_the_api_key_is_sent_nowhere_else():
+    seen = []
+    api, _ = make_api(lambda r: seen.append(r) or httpx.Response(200, json={}))
+    api.platform()
+    api.weight_targets()
+    api.fetch(1)
+    api.benchmark_download("b")
+    api.post_result({"a": 1}, "sig", None, None)
+    assert seen and all("Authorization" not in r.headers for r in seen)
+
+
+def test_a_result_is_posted_as_canonical_bytes_and_the_request_is_not_signed():
     seen = []
 
     def handler(request):
         seen.append(request)
         return httpx.Response(200, json={"evaluation_id": 1})
 
-    api, _ = make_api(handler)
+    api, signer = make_api(handler)
     api.post_result({"b": 2, "a": "é"}, "sig", {"score": 0.5}, "why")
     request = seen[0]
     assert request.content == protocol.canonical_json(json.loads(request.content))
     assert json.loads(request.content) == {"payload": {"a": "é", "b": 2}, "signature": "sig",
                                            "results": {"score": 0.5}, "error": "why"}
-    assert request.headers["X-Signature"] == hashlib.sha512(recomputed_message(request)).hexdigest()
+    assert_unsigned(request)
+    assert not signer.signed, "the payload carries the signature, not the request"
 
 
 def test_results_and_error_are_omitted_when_absent():
@@ -122,14 +163,14 @@ def test_a_network_error_is_an_api_error_with_status_zero():
 
     api, _ = make_api(handler)
     with pytest.raises(ApiError) as exc:
-        api.jobs(1)
+        api.queue(1)
     assert exc.value.status == 0 and "ConnectError" in exc.value.detail
 
 
-def test_a_jobs_response_without_a_list_is_an_error():
-    api, _ = make_api(lambda r: httpx.Response(200, json={"jobs": "nope"}))
-    with pytest.raises(ApiError, match="no 'jobs' list"):
-        api.jobs(1)
+def test_a_queue_response_without_a_list_is_an_error():
+    api, _ = make_api(lambda r: httpx.Response(200, json={"queue": "nope"}))
+    with pytest.raises(ApiError, match="no 'queue' list"):
+        api.queue(1)
 
 
 def test_downloads_send_none_of_the_validators_headers_and_hash_the_bytes(tmp_path):
