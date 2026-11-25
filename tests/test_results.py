@@ -96,3 +96,18 @@ def test_an_oversized_result_file_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(results, "MAX_RESULT_BYTES", 50)
     with pytest.raises(Failed, match="too large"):
         results.load_evaluation(big)
+
+
+def test_custom_engine_metrics_and_evaluator_slug():
+    out, score = results.build_results(
+        {
+            "score": 0.85,
+            "metrics": {"success_rate": 0.85, "episodes": 20, "mean_reward": 14.25, "seeds": [1, 2]},
+        },
+        ATTEST,
+        eval_repo="https://github.com/Unidroid-AI/mujoco-eval",
+        evaluator_version="abcdef012345",
+    )
+    assert score == 0.85
+    assert out["evaluator"] == {"name": "mujoco-eval", "version": "abcdef012345"}
+    assert out["metrics"] == {"success_rate": 0.85, "episodes": 20, "mean_reward": 14.25}

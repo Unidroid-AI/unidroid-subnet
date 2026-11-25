@@ -31,9 +31,13 @@ def test_a_good_submission_is_assembled_and_attested(tmp_path):
     assert (root / "brain" / "policy.py").exists()
     assert sorted(p.name for p in (root / "weights").rglob("*") if p.is_file()) == ["config.json", "model.safetensors"]
     assert prepared.declared == sub.declared
-    assert prepared.attestation == {"commit_sha": COMMIT, "bundle_sha256": sha256(sub.zip),
-                                    "agent_yaml_sha256": sha256(sub.agent_yaml),
-                                    "weights_digest": sub.bundle["weights_digest"]}
+    assert prepared.attestation == {
+        "commit_sha": COMMIT,
+        "manifest_hash": sub.manifest_hash,
+        "bundle_sha256": sha256(sub.zip),
+        "agent_yaml_sha256": sha256(sub.agent_yaml),
+        "weights_digest": sub.bundle["weights_digest"],
+    }
     assert not (tmp_path / "job" / "bundle.zip").exists(), "the archive is removed once extracted"
     assert hf.calls == ["resolve", "download"]
 
@@ -217,3 +221,20 @@ def test_the_miners_token_is_passed_explicitly_and_never_the_environment(tmp_pat
     hf.resolve = resolve
     run(tmp_path, make_job(sub), api, hf)
     assert seen["token"].startswith("hf_") and seen["token"] != "validators-own-token"
+
+
+def test_an_invalid_miner_signature_fails_before_downloading(tmp_path):
+    sub, api, hf = setup()
+    bad_sig = "00" * 64
+    with pytest.raises(Failed, match="invalid miner signature"):
+        run(tmp_path, make_job(sub, signature=bad_sig), api, hf)
+    assert hf.calls == []
+
+
+def test_a_manifest_hash_mismatch_fails_before_downloading(tmp_path):
+    sub, api, hf = setup()
+    tampered_manifest = "f" * 64
+    raw = make_job(sub, manifest_hash=tampered_manifest, payload={"manifest_hash": tampered_manifest})
+    with pytest.raises(Failed, match="manifest_hash"):
+        run(tmp_path, raw, api, hf)
+    assert hf.calls == ["resolve"]

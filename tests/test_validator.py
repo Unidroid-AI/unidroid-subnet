@@ -456,3 +456,21 @@ def test_work_dirs_are_created(tmp_path):
     cfg = make_config(tmp_path / "fresh")
     assert work_dirs(cfg) == tmp_path / "fresh"
     assert all((tmp_path / "fresh" / d).is_dir() for d in ("jobs", "cache", "outbox"))
+
+
+def test_stale_outbox_entry_is_evicted_when_challenge_config_or_pins_change(tmp_path):
+    rig = Rig(tmp_path)
+    old_att = {"config_sha256": "0" * 64, "eval_commit": "c" * 40}
+    stale = Outcome(7, "pi05-tabletop-s1", "private", "scored", 0.2,
+                    {"schema_version": 1, "score": 0.2, "metrics": {}, "attestation": old_att}, "11" * 32,
+                    attestation=old_att)
+    rig.outbox.save(stale)
+    # flush_outbox fails transiently with 503 so the stale entry stays on disk until _next_job inspects the queue
+    rig.api.post_error = ApiError(503, "maintenance")
+    rig.validator.flush_outbox()
+    assert rig.outbox.holds(7, "private")
+
+    rig.api.post_error = None
+    assert rig.validator.poll_once() is True
+    assert len(rig.runner.jobs) == 1, "stale outbox file was dropped and the job was re-evaluated"
+    assert rig.posted()[-1]["payload"]["score"] == 0.5

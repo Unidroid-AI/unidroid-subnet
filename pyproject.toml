@@ -14,6 +14,7 @@ dependencies = [
   "pyyaml>=6",
   "huggingface_hub>=0.25",
   "bittensor>=11",
+  "py-sr25519-bindings>=0.2",
 ]
 
 [project.optional-dependencies]

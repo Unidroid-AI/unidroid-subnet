@@ -14,7 +14,13 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import sr25519
+
+from unidroid_subnet import protocol
+
 VECTORS = json.loads((Path(__file__).parent / "protocol_vectors.json").read_text(encoding="utf-8"))
+MINER_KEYPAIR = sr25519.pair_from_seed(bytes.fromhex(VECTORS["seed_hex"]))
+MINER_HOTKEY = VECTORS["ss58"]
 
 HEX_A = "a" * 40
 HEX_B = "b" * 40
@@ -82,30 +88,66 @@ class Submission:
             "train/README.md": b"how it was trained\n",
         }
         self.zip = zip_bytes(self.files)
+        entries = [(p, d) for p, d in self.declared.items()] + [(".gitattributes", "abc")]
+        self.manifest_hash = protocol.manifest_hash(entries)
 
     @property
     def bundle(self) -> dict:
-        return {"url": "https://files.example/bundle.zip?X-Sig=SECRET", "sha256": sha256(self.zip),
-                "size_bytes": len(self.zip), "agent_yaml_sha256": sha256(self.agent_yaml),
-                "weights_digest": weights_digest(self.declared)}
+        return {
+            "url": "https://files.example/bundle.zip?X-Sig=SECRET",
+            "sha256": sha256(self.zip),
+            "size_bytes": len(self.zip),
+            "agent_yaml_sha256": sha256(self.agent_yaml),
+            "weights_digest": weights_digest(self.declared),
+        }
+
+
+def sign_miner_payload(payload: dict) -> str:
+    return sr25519.sign(MINER_KEYPAIR, protocol.canonical_json(payload)).hex()
 
 
 def make_job(sub: Submission | None = None, **overrides) -> dict:
     sub = sub or Submission()
     job = {
-        "job_id": "7:private", "submission_id": 7, "challenge_id": "pi05-tabletop-s1", "model_family": "pi0.5",
-        "brain": {"id": "pi0.5-v0", "family": "pi0.5", "model_type": "vla", "image": IMAGE, "max_gpu_mem_gb": 24,
-                  "submission_code": False, "submission_mode": "bundle"},
-        "phase": "private", "hotkey": "5CcyqxXnJucaCnQQvvUg5EPzj1uoNAxACZvzArHw5aVDvgNH", "hf_repo": "alice/pi05",
-        "commit_sha": COMMIT, "hf_token": "hf_" + "x" * 30,
-        "payload": {"type": "unidroid.submission"}, "signature": "00",
-        "task_repo": TASK_REPO, "eval_repo": EVAL_REPO, "eval_config": EVAL_YAML,
-        "task_commit": HEX_B, "eval_commit": HEX_C, "sandbox_image": SANDBOX_IMAGE,
-        "brain_comm_repo": COMM_REPO, "brain_comm_commit": HEX_A,
+        "job_id": "7:private",
+        "submission_id": 7,
+        "challenge_id": "pi05-tabletop-s1",
+        "model_family": "pi0.5",
+        "brain": {
+            "id": "pi0.5-v0",
+            "family": "pi0.5",
+            "model_type": "vla",
+            "image": IMAGE,
+            "max_gpu_mem_gb": 24,
+            "submission_code": False,
+            "submission_mode": "bundle",
+        },
+        "phase": "private",
+        "hotkey": MINER_HOTKEY,
+        "hf_repo": "alice/pi05",
+        "commit_sha": COMMIT,
+        "manifest_hash": sub.manifest_hash,
+        "hf_token": "hf_" + "x" * 30,
+        "payload": {"type": "unidroid.submission"},
+        "signature": "",
+        "task_repo": TASK_REPO,
+        "eval_repo": EVAL_REPO,
+        "eval_config": EVAL_YAML,
+        "config_sha256": sha256(EVAL_YAML.encode("utf-8")),
+        "task_commit": HEX_B,
+        "eval_commit": HEX_C,
+        "sandbox_image": SANDBOX_IMAGE,
+        "brain_comm_repo": COMM_REPO,
+        "brain_comm_commit": HEX_A,
         "benchmarks": [{"benchmark_id": "franka-tabletop-v13", "sha256": "e" * 64, "size_bytes": 10, "source": "hosted"}],
-        "deadline": "2026-11-10T00:00:00Z", "bundle": sub.bundle,
+        "deadline": "2026-11-10T00:00:00Z",
+        "bundle": sub.bundle,
     }
+    if "eval_config" in overrides and "config_sha256" not in overrides and isinstance(overrides["eval_config"], str):
+        job["config_sha256"] = sha256(overrides["eval_config"].encode("utf-8"))
     job.update(overrides)
+    if "signature" not in overrides and isinstance(job.get("payload"), dict):
+        job["signature"] = sign_miner_payload(job["payload"])
     return job
 
 
@@ -117,15 +159,22 @@ class FakeSigner:
 
     def sign(self, message: bytes) -> str:
         self.signed.append(message)
-        return hashlib.sha512(message).hexdigest()  # 64 bytes of hex-ish, deterministic
+        return hashlib.sha512(message).hexdigest()
 
 
 class FakeHf:
-    """Stands in for the Hugging Face calls in ``submission``: serves the weights of a Submission."""
+    """Stands in for ``HfClient``: serves the weights of a ``Submission``."""
 
-    def __init__(self, sub: Submission, *, sha: str = COMMIT, error: Exception | None = None,
-                 extra_files: dict[str, bytes] | None = None, snapshot=None):
-        from unidroid_subnet import submission as real
+    def __init__(
+        self,
+        sub: Submission,
+        *,
+        sha: str = COMMIT,
+        error: Exception | None = None,
+        extra_files: dict[str, bytes] | None = None,
+        snapshot=None,
+    ):
+        from unidroid_subnet import hf as real
 
         self.real = real
         self.sub = sub
@@ -144,15 +193,23 @@ class FakeHf:
             raise self.error
         if self.snapshot is not None:
             return self.snapshot
-        files = [self.real.RepoFile(p, hashlib.sha256(d).hexdigest(), len(d), True)
-                 for p, d in self.sub.weight_files.items()]
+        files = [
+            self.real.RepoFile(p, hashlib.sha256(d).hexdigest(), len(d), True)
+            for p, d in self.sub.weight_files.items()
+        ]
         files.append(self.real.RepoFile(".gitattributes", "abc", 10, False))
         return self.real.Snapshot(repo, self.sha, tuple(files))
 
-    def precheck(self, snapshot, commit_sha, declared, *, max_weights_gb):
-        return self.real.precheck(snapshot, commit_sha, declared, max_weights_gb=max_weights_gb)
+    def precheck(self, snapshot, commit_sha, declared, *, max_weights_gb, expected_manifest_hash=""):
+        return self.real.precheck(
+            snapshot,
+            commit_sha,
+            declared,
+            max_weights_gb=max_weights_gb,
+            expected_manifest_hash=expected_manifest_hash,
+        )
 
-    def download(self, repo, sha, token, dest):
+    def download(self, repo, sha, token, dest, *, cache_dir=None):
         self.calls.append("download")
         dest.mkdir(parents=True, exist_ok=True)
         for path, data in {**self.sub.weight_files, **self.extra}.items():
@@ -171,14 +228,14 @@ class FakeApi:
         self.downloads = downloads or {}
         self.posted: list[dict] = []
         self.post_error: Exception | None = None
-        self.jobs_response: list[dict] = []  # what the platform has to hand out, secrets included
+        self.jobs_response: list[dict] = []
         self.fetch_calls: list[int] = []
         self.fetch_error: Exception | None = None
         self.targets_response: dict = {}
         self.platform_response: dict = {"netuid": 49, "network": "finney"}
         self.benchmark_calls: list[str] = []
 
-    def download_to(self, url, target, *, max_bytes):
+    def download_to(self, url, target, *, max_bytes, expected_bytes=0, refresh=None):
         from unidroid_subnet.api import ApiError
 
         base = url.split("?")[0]
@@ -192,20 +249,29 @@ class FakeApi:
 
     def benchmark_download(self, benchmark_id):
         self.benchmark_calls.append(benchmark_id)
-        return {"url": "https://files.example/bench.zip", "sha256": "e" * 64, "size_bytes": 10,
-                "benchmark_id": benchmark_id}
+        return {
+            "url": "https://files.example/bench.zip",
+            "sha256": "e" * 64,
+            "size_bytes": 10,
+            "benchmark_id": benchmark_id,
+        }
 
-    def post_result(self, payload, signature, results, error):
+    def post_result(self, payload, signature, results, error, *, attestation=None):
         if self.post_error is not None:
             raise self.post_error
-        self.posted.append({"payload": payload, "signature": signature, "results": results, "error": error})
+        entry = {"payload": payload, "signature": signature, "results": results, "error": error}
+        if attestation is not None:
+            entry["attestation"] = attestation
+        self.posted.append(entry)
         return {"evaluation_id": 1, "status": payload["status"], "stake": 0.0}
 
     def queue(self, limit):
-        """Like the platform: what this validator has not posted a result for, without any secret."""
         done = {(p["payload"]["submission_id"], p["payload"]["phase"]) for p in self.posted}
-        listed = [j for j in self.jobs_response
-                  if not isinstance(j, dict) or (j.get("submission_id"), j.get("phase")) not in done][:limit]
+        listed = [
+            j
+            for j in self.jobs_response
+            if not isinstance(j, dict) or (j.get("submission_id"), j.get("phase")) not in done
+        ][:limit]
         out = []
         for job in listed:
             if isinstance(job, dict):
@@ -216,7 +282,6 @@ class FakeApi:
         return out
 
     def fetch(self, submission_id):
-        """The secrets of one submission: the miner's token and the bundle link."""
         from unidroid_subnet.api import ApiError
 
         self.fetch_calls.append(submission_id)
@@ -240,9 +305,7 @@ def completed(returncode=0, stdout="", stderr=""):
 
 # ---------------------------------------------------------------- config, Docker and runtime fakes
 
-
 def make_config(work_dir: Path, **sections):
-    """A valid Config for tests: work_dir given, no free-space requirement."""
     from unidroid_subnet.config import parse_config
 
     data = {
@@ -256,10 +319,9 @@ def make_config(work_dir: Path, **sections):
 
 
 def mount_source(args: list[str], container_path: str) -> Path | None:
-    """The host side of ``-v <host>:<container_path>[:ro]`` in a docker command."""
     for i, arg in enumerate(args[:-1]):
         if arg == "-v":
-            host, separator, container = args[i + 1].partition(":/")  # a Windows "C:\\" prefix has no ":/"
+            host, separator, container = args[i + 1].partition(":/")
             if separator and "/" + container.split(":")[0] == container_path:
                 return Path(host)
     return None
@@ -277,8 +339,6 @@ class FakeClock:
 
 
 class FakeDocker:
-    """A scripted Docker. Each behaviour is a Result, an exception to raise, or a callable taking the argument list."""
-
     def __init__(self, work_hash: str | None = None):
         from unidroid_subnet.runtime import Result
 
@@ -293,17 +353,17 @@ class FakeDocker:
         self.logs_text = ""
         self.present = True
         self.pull_error = None
-        # None: the inspected ref is its own digest. Tests that refuse a digest set this list.
         self.digests = None
+        self.local_images: list[str] = []
         self.scrub = Result(0, "", "")
         self.leftovers: list[str] = []
         self.info_error = None
 
-    # -- scripted sandbox behaviours
     def write_result(self, args, score=0.5):
         out = mount_source(args, "/out")
         (out / "evaluation_result.json").write_text(
-            json.dumps({"score": score, "metadata": {"success_rate": score, "total_episodes": 10}}))
+            json.dumps({"score": score, "metadata": {"success_rate": score, "total_episodes": 10}})
+        )
         return self.Result(0, "", "")
 
     def _behave(self, behaviour, args):
@@ -311,7 +371,6 @@ class FakeDocker:
             raise behaviour
         return behaviour(args) if callable(behaviour) else behaviour
 
-    # -- the interface BrainRuntime and Validator use
     def run(self, args, *, timeout=None):
         self.calls.append(list(args))
         if "--entrypoint" in args and "rm" in args:
@@ -338,6 +397,9 @@ class FakeDocker:
             return [ref] if isinstance(ref, str) and "@" in ref else []
         return self.digests
 
+    def local_digest_refs(self):
+        return list(self.local_images)
+
     def pull(self, ref, *, timeout):
         self.calls.append(["pull", ref])
         if self.pull_error:
@@ -357,4 +419,3 @@ class FakeDocker:
 
     def remove(self, name):
         self.removed.append(name)
-

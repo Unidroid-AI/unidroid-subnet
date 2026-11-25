@@ -215,3 +215,53 @@ def test_a_download_network_error_does_not_echo_the_link(tmp_path):
 def test_sign_result_signs_the_canonical_payload():
     signer = FakeSigner()
     assert sign_result(signer, {"b": 1, "a": 2}) == hashlib.sha512(b'{"a":2,"b":1}').hexdigest()
+
+
+def test_parallel_range_download_and_presigned_url_refresh(tmp_path, monkeypatch):
+    from unidroid_subnet import api as api_mod
+
+    monkeypatch.setattr(api_mod, "RANGE_MIN_BYTES", 1024)
+    monkeypatch.setattr(api_mod, "RANGE_CHUNK_BYTES", 1000)
+    payload = bytes((i * 31) % 251 for i in range(3456))
+    expired_once = {"hit": False}
+    refreshed_urls = []
+
+    def handler(request: httpx.Request):
+        rng = request.headers.get("Range", "")
+        assert rng.startswith("bytes=")
+        start_s, end_s = rng.removeprefix("bytes=").split("-")
+        start, end = int(start_s), min(int(end_s), len(payload) - 1)
+        if start > 0 and not expired_once["hit"] and "fresh=1" not in str(request.url):
+            expired_once["hit"] = True
+            return httpx.Response(403, text="expired")
+        chunk = payload[start : end + 1]
+        return httpx.Response(
+            206,
+            content=chunk,
+            headers={"Content-Range": f"bytes {start}-{end}/{len(payload)}"},
+        )
+
+    def refresh():
+        new_url = "https://files.example/bench.zip?fresh=1"
+        refreshed_urls.append(new_url)
+        return new_url
+
+    api, _ = make_api(handler)
+    target = tmp_path / "bench.zip"
+    digest, size = api.download_to(
+        "https://files.example/bench.zip?X-Sig=OLD",
+        target,
+        max_bytes=10_000,
+        expected_bytes=len(payload),
+        refresh=refresh,
+    )
+    assert (digest, size) == (hashlib.sha256(payload).hexdigest(), len(payload))
+    assert target.read_bytes() == payload
+    assert refreshed_urls == ["https://files.example/bench.zip?fresh=1"]
+
+
+def test_post_result_sends_top_level_attestation_on_failure():
+    seen = []
+    api, _ = make_api(lambda r: seen.append(r) or httpx.Response(200, json={}))
+    api.post_result({"a": 1}, "sig", None, "bad brain", attestation={"config_sha256": "f" * 64})
+    assert json.loads(seen[0].content)["attestation"] == {"config_sha256": "f" * 64}

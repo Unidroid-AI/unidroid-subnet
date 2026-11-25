@@ -87,3 +87,39 @@ def test_the_test_helper_builds_the_platform_bundle_byte_for_byte():
     archive = zip_bytes(files)
     assert hashlib.sha256(archive).hexdigest() == VECTORS["bundle"]["zip_sha256"]
     assert len(archive) == VECTORS["bundle"]["zip_size"]
+    assert protocol.bundle_zip(files) == archive
+
+
+def test_ss58_git_blob_and_signature_vectors():
+    pub = bytes.fromhex(VECTORS["public_key_hex"])
+    assert protocol.ss58_encode(pub) == VECTORS["ss58"]
+    assert protocol.ss58_decode(VECTORS["ss58"]) == pub
+    assert protocol.is_ss58(VECTORS["ss58"]) and not protocol.is_ss58("not-an-ss58")
+    blob = VECTORS["git_blob_id"]
+    assert protocol.git_blob_id(blob["data_utf8"].encode("utf-8")) == blob["blob_id"]
+    for key in ("submission", "bundle_submission", "result"):
+        vec = VECTORS[key]
+        assert protocol.canonical_json(vec["payload"]).decode("utf-8") == vec["canonical_utf8"]
+        assert protocol.verify_signature(VECTORS["ss58"], vec["canonical_utf8"].encode("utf-8"), vec["signature_hex"])
+        assert not protocol.verify_signature(VECTORS["ss58"], b"tampered", vec["signature_hex"])
+    assert protocol.results_sha256(VECTORS["result"]["results"]) == VECTORS["result"]["results_sha256"]
+
+
+def test_bundle_entry_and_eval_config_parity_vectors():
+    from unidroid_subnet.archive import entry_problem
+    from unidroid_subnet.errors import Deferred
+    from unidroid_subnet.models import parse_eval_config
+
+    for valid_path in VECTORS["bundle_entry_cases"]["valid"]:
+        assert entry_problem(valid_path) is None, valid_path
+    for invalid_path in VECTORS["bundle_entry_cases"]["invalid"]:
+        assert entry_problem(invalid_path) is not None, invalid_path
+
+    ec = VECTORS["eval_config_cases"]
+    view = parse_eval_config(ec["valid"]["yaml"])
+    assert view.benchmark_env_id == ec["valid"]["benchmark_env_id"]
+    assert view.socket_dir == ec["valid"]["socket_dir"]
+    assert protocol.sha256_hex(ec["valid"]["yaml"].encode("utf-8")) == ec["valid"]["config_sha256"]
+    for bad_yaml in ec["invalid"]:
+        with pytest.raises(Deferred):
+            parse_eval_config(bad_yaml)

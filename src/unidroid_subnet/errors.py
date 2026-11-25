@@ -8,12 +8,12 @@
 A job ends in one of four ways:
 
 * ``scored``      the evaluation produced a score. Posted.
-* ``failed``      the submission is wrong (hash mismatch, ``brain-comm check`` refusal, no socket, no result).
-                  Posted with a short reason the miner can act on. A challenge whose pins are missing or not allowed
-                  here is also posted as ``failed`` (``PinError``), with a reason that names the challenge.
+* ``failed``      the submission is wrong (invalid signature, hash mismatch, ``brain-comm check`` refusal, no
+                  socket, no result). Posted with a short reason the miner can act on.
 * ``unavailable`` the model could not be downloaded at the pinned commit. Posted.
-* deferred        the problem is on this validator (Docker down, disk full, a pinned commit that cannot be fetched).
-                  Nothing is posted, so no miner is blamed; the job is tried again later.
+* deferred        the problem is on this validator or the challenge's platform pins/allowlist (``PinError``,
+                  Docker down, disk full, a pinned commit that cannot be fetched). Nothing is posted, so no
+                  miner is blamed; the job is tried again later.
 
 ``error`` text is stored by the platform and shown to the miner who submitted. It never carries the miner's
 read token, a host path, or anything from the private benchmark.
@@ -48,13 +48,6 @@ class Failed(JobFailure):
     status = "failed"
 
 
-class PinError(Failed):
-    """The challenge's pins are missing, malformed, or name something this validator does not allow.
-
-    Posted as an error like any ``failed`` result, so the platform's admins see why the challenge cannot run. The
-    reason names the challenge's configuration, not the miner's submission."""
-
-
 class Unavailable(JobFailure):
     status = "unavailable"
 
@@ -66,6 +59,17 @@ class Deferred(Exception):
         super().__init__(reason)
         self.reason = reason
         self.retry_after_s = retry_after_s
+
+
+class PinError(Deferred):
+    """The challenge's pins are missing, malformed, or name a repo/image outside this validator's allowlist.
+
+    Never posted as ``failed`` against the miner: this validator defers the job locally until the challenge pins
+    or local validator configuration are updated.
+    """
+
+    def __init__(self, reason: str, *, retry_after_s: float | None = 1800):
+        super().__init__(reason, retry_after_s=retry_after_s)
 
 
 class TransientFetch(Deferred):

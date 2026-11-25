@@ -277,34 +277,34 @@ def test_the_sandbox_that_runs_is_the_challenges_image(rig):
 
 @pytest.mark.parametrize("missing", ["task_commit", "eval_commit", "sandbox_image", "brain_comm_repo",
                                      "brain_comm_commit"])
-def test_a_challenge_without_a_pin_is_an_error_for_the_platform_and_runs_nothing(rig, missing):
-    outcome = rig.runner.run(rig.job(**{missing: ""}))
-    assert outcome.status == "failed" and f"no {missing}" in outcome.error
+def test_a_challenge_without_a_pin_is_deferred_and_runs_nothing(rig, missing):
+    with pytest.raises(Deferred, match=f"no {missing}"):
+        rig.runner.run(rig.job(**{missing: ""}))
     assert rig.repos.calls == 0 and rig.docker.calls == [] and rig.benchmark_calls == []
 
 
 @pytest.mark.parametrize("field", ["task_commit", "eval_commit", "brain_comm_commit"])
 @pytest.mark.parametrize("value", ["main", "v1.0.0", "abc123", "A" * 40])
-def test_a_branch_tag_or_short_sha_is_not_a_pin(rig, field, value):
-    outcome = rig.runner.run(rig.job(**{field: value}))
-    assert outcome.status == "failed" and field in outcome.error and "40-character" in outcome.error
+def test_a_branch_tag_or_short_sha_is_not_a_pin_and_is_deferred(rig, field, value):
+    with pytest.raises(Deferred, match=f"{field}.*40-character"):
+        rig.runner.run(rig.job(**{field: value}))
     assert rig.repos.calls == 0
 
 
-def test_a_repository_the_operator_does_not_allow_is_an_error(tmp_path, monkeypatch):
+def test_a_repository_the_operator_does_not_allow_is_deferred(tmp_path, monkeypatch):
     rig = Rig(tmp_path, monkeypatch, repos={"allowed_orgs": ["unidroid-ai"]})
     assert rig.runner.run(rig.job()).status == "scored"
-    outcome = rig.runner.run(rig.job(eval_repo="https://github.com/evil/isaac-eval"))
-    assert outcome.status == "failed" and "eval_repo" in outcome.error and "allowed_orgs" in outcome.error
-    bad_link = rig.runner.run(rig.job(task_repo="https://gitlab.com/a/b"))
-    assert bad_link.status == "failed" and "task_repo" in bad_link.error
+    with pytest.raises(Deferred, match="eval_repo.*allowed_orgs"):
+        rig.runner.run(rig.job(eval_repo="https://github.com/evil/isaac-eval"))
+    with pytest.raises(Deferred, match="task_repo"):
+        rig.runner.run(rig.job(task_repo="https://gitlab.com/a/b"))
 
 
 @pytest.mark.parametrize("image", ["ghcr.io/unidroid-ai/sandbox-isaaclab:latest",
                                    "ghcr.io/evil/sandbox-isaaclab@sha256:" + "a" * 64])
-def test_a_sandbox_image_the_operator_does_not_allow_is_an_error_and_is_never_pulled(rig, image):
-    outcome = rig.runner.run(rig.job(sandbox_image=image))
-    assert outcome.status == "failed" and "sandbox.image_pattern" in outcome.error
+def test_a_sandbox_image_the_operator_does_not_allow_is_deferred_and_never_pulled(rig, image):
+    with pytest.raises(Deferred, match=r"sandbox\.image_pattern"):
+        rig.runner.run(rig.job(sandbox_image=image))
     assert not [c for c in rig.docker.calls if c and c[0] == "pull"]
     assert rig.leftovers() == []
 

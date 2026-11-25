@@ -550,3 +550,30 @@ def test_remove_tree_never_raises(env, monkeypatch):
     env.docker.scrub = DockerError("docker down")
     env.rt.remove_tree(target)  # must not raise
     assert target.exists()
+
+
+def test_gpus_none_omits_gpu_flag_for_cpu_validators(tmp_path):
+    cfg = make_config(tmp_path / "work", runtime={"gpus": "none"})
+    assert "--gpus" not in runtime.brain_command(cfg, "n", IMAGE, "/s", "/r", "/c", "/run/brain")
+    assert "--gpus" not in sandbox(cfg)
+
+
+def test_remove_tree_discovers_local_scrub_image_at_startup(env, monkeypatch):
+    import shutil
+
+    target = env.work / "jobs" / "startup-leftover"
+    target.mkdir(parents=True)
+    env.docker.local_images = [SANDBOX_IMAGE]
+    real = shutil.rmtree
+    calls = []
+
+    def fake_rmtree(path, ignore_errors=False):
+        calls.append(path)
+        if len(calls) == 1:
+            return
+        real(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(shutil, "rmtree", fake_rmtree)
+    env.rt.remove_tree(target)
+    assert any(SANDBOX_IMAGE in c for c in env.docker.calls)
+    assert not target.exists()

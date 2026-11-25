@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import __version__
 from .api import Api, ApiError
+from .caches import RepoCache
 from .chain import (
     BittensorChain,
     ChainError,
@@ -28,7 +29,6 @@ from .chain import (
 )
 from .config import Config, ConfigError, load_config
 from .runtime import BrainRuntime, Docker, PathMap
-from .sources import RepoCache
 from .validator import JobRunner, Outbox, StartupError, Validator, work_dirs
 
 DEFAULT_CONFIG = "config/validator.yaml"

@@ -10,10 +10,10 @@ import zipfile
 import pytest
 from helpers import FakeApi, sha256
 
-from unidroid_subnet import sources as benchmarks
+from unidroid_subnet import caches as benchmarks
 from unidroid_subnet.api import ApiError, BenchmarkRef
+from unidroid_subnet.caches import bundle_root, ensure_benchmark, evict_inactive_private
 from unidroid_subnet.errors import Deferred
-from unidroid_subnet.sources import bundle_root, ensure_benchmark
 
 URL = "https://files.example/bench.zip"
 
@@ -228,3 +228,28 @@ def test_two_candidate_folders_are_ambiguous(tmp_path):
         (tmp_path / name / "manifest.yaml").write_text("x")
     with pytest.raises(Deferred):
         bundle_root(tmp_path)
+
+
+def test_private_benchmarks_are_evicted_when_no_longer_active(tmp_path):
+    cache = tmp_path / "cache"
+    archive = make_zip(GOOD)
+    priv_sha = sha256(archive)
+    pub_archive = make_zip({"manifest.yaml": b"id: pub\n"})
+    pub_sha = sha256(pub_archive)
+    api = FakeApi({URL: archive, "https://files.example/pub.zip": pub_archive})
+
+    def grant(benchmark_id):
+        if benchmark_id == "priv":
+            return {"url": URL, "sha256": priv_sha, "size_bytes": len(archive), "visibility": "private"}
+        return {"url": "https://files.example/pub.zip", "sha256": pub_sha, "size_bytes": len(pub_archive),
+                "visibility": "public"}
+
+    api.benchmark_download = grant
+    ensure_benchmark(api, BenchmarkRef("priv", priv_sha, len(archive), "hosted", "private"), cache)
+    ensure_benchmark(api, BenchmarkRef("pub", pub_sha, len(pub_archive), "hosted", "public"), cache)
+
+    assert evict_inactive_private(cache, {priv_sha}) == 0
+    assert (cache / "benchmarks" / priv_sha).is_dir()
+    assert evict_inactive_private(cache, set()) == 1
+    assert not (cache / "benchmarks" / priv_sha).exists()
+    assert (cache / "benchmarks" / pub_sha).is_dir(), "public benchmarks stay cached"

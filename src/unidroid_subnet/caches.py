@@ -1,72 +1,38 @@
-﻿# Copyright (c) 2026, Unidroid
+# Copyright (c) 2026, Unidroid
 # All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""What this validator fetches for itself: the private benchmark, and the pinned repositories.
-
-The benchmark comes through ``GET /v1/benchmarks/{id}/download``, must hash to the job's sha256, and is extracted
-once. The task, evaluator and brain-comm repositories arrive with the commit the challenge pins, and the checkouts
-are made here, on the host, before a container starts. There is no "latest": a checkout is exactly that commit
-or it fails. A failure in either is never the miner's: it is ``Deferred``.
-"""
+"""Benchmark bundle cache (with private-benchmark eviction) and shallow commit-pinned git RepoCache."""
 
 from __future__ import annotations
 
+import inspect
+import json
 import logging
 import os
 import shutil
-import stat
 import subprocess
 import uuid
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
-from .api import Api, ApiError, BenchmarkRef
+from .api import Api, ApiError
+from .archive import extract_benchmark_zip
 from .config import is_commit, normalize_repo_url
 from .errors import Deferred
-
-# ---------------------------------------------------------------- the benchmark
+from .models import BenchmarkRef
 
 log = logging.getLogger(__name__)
 
 MAX_BENCHMARK_BYTES = 20 * 1024 ** 3
 MAX_BENCHMARK_FILES = 200_000
 _VERIFIED = ".unidroid-verified"
+_META = ".unidroid-meta.json"
 
 
-def _safe_extract(archive: Path, dest: Path, *, max_bytes: int) -> None:
-    """Extract without leaving ``dest``, without links, and without writing more than ``max_bytes``."""
-    dest = dest.resolve()
-    written_total = 0
-    with zipfile.ZipFile(archive) as zf:
-        infos = zf.infolist()
-        if len(infos) > MAX_BENCHMARK_FILES:
-            raise Deferred("the benchmark archive holds too many entries")
-        for info in infos:
-            name = info.filename
-            if not name or "\\" in name or name.startswith("/") or ".." in name.split("/"):
-                raise Deferred("the benchmark archive holds an unsafe path")
-            mode = (info.external_attr >> 16) & 0o170000
-            if mode == stat.S_IFLNK:
-                raise Deferred("the benchmark archive holds a symlink")
-            target = (dest / name).resolve()
-            if target != dest and dest not in target.parents:
-                raise Deferred("the benchmark archive holds an unsafe path")
-            if name.endswith("/"):
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, target.open("wb") as out:
-                for chunk in iter(lambda: src.read(1 << 20), b""):
-                    written_total += len(chunk)
-                    if written_total > max_bytes:
-                        raise Deferred("the benchmark archive expands past the size limit")
-                    out.write(chunk)
-    for path in [dest, *dest.rglob("*")]:  # readable by the sandbox whatever the umask was
-        path.chmod(0o755 if path.is_dir() else 0o644)
-
+# ---------------------------------------------------------------- benchmarks
 
 def bundle_root(extracted: Path) -> Path:
     """The folder holding ``manifest.yaml``: the extraction root, or the single folder inside it."""
@@ -78,8 +44,16 @@ def bundle_root(extracted: Path) -> Path:
     raise Deferred("the benchmark bundle has no manifest.yaml at its root")
 
 
+def _supports_kwarg(fn: Callable[..., object], name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return name in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
 def ensure_benchmark(api: Api, ref: BenchmarkRef, cache_dir: Path) -> Path:
-    """The extracted bundle of one benchmark (a folder with ``manifest.yaml``). Raises ``Deferred``."""
+    """Ensure ``ref`` is downloaded, verified against ``ref.sha256``, and extracted. Raises ``Deferred``."""
     if len(ref.sha256) != 64:
         raise Deferred(f"benchmark {ref.benchmark_id} has no sha256 in the job")
     final = cache_dir / "benchmarks" / ref.sha256
@@ -96,19 +70,33 @@ def ensure_benchmark(api: Api, ref: BenchmarkRef, cache_dir: Path) -> Path:
     scratch.mkdir(parents=True, exist_ok=True)
     archive = scratch / "benchmark.zip"
     try:
-        limit = min(MAX_BENCHMARK_BYTES, int(ref.size_bytes * 1.02) + (1 << 20)) if ref.size_bytes else MAX_BENCHMARK_BYTES
+        limit = (
+            min(MAX_BENCHMARK_BYTES, int(ref.size_bytes * 1.02) + (1 << 20))
+            if ref.size_bytes
+            else MAX_BENCHMARK_BYTES
+        )
+        dl_kwargs: dict[str, object] = {"max_bytes": limit}
+        if _supports_kwarg(api.download_to, "expected_bytes"):
+            dl_kwargs["expected_bytes"] = ref.size_bytes
+        if _supports_kwarg(api.download_to, "refresh"):
+            dl_kwargs["refresh"] = lambda: str(api.benchmark_download(ref.benchmark_id)["url"])
         try:
-            digest, _size = api.download_to(str(grant["url"]), archive, max_bytes=limit)
+            digest, _size = api.download_to(str(grant["url"]), archive, **dl_kwargs)  # type: ignore[arg-type]
         except ApiError as exc:
             raise Deferred(f"benchmark {ref.benchmark_id} download failed: {exc.detail}") from exc
         if digest != ref.sha256:
             raise Deferred(f"benchmark {ref.benchmark_id}: the downloaded zip's sha256 differs from the job's")
         extracted = scratch / "tree"
         try:
-            _safe_extract(archive, extracted, max_bytes=MAX_BENCHMARK_BYTES)
+            extract_benchmark_zip(archive, extracted, max_bytes=MAX_BENCHMARK_BYTES, max_files=MAX_BENCHMARK_FILES)
         except zipfile.BadZipFile as exc:
             raise Deferred(f"benchmark {ref.benchmark_id} is not a valid zip") from exc
         archive.unlink(missing_ok=True)
+        visibility = str(grant.get("visibility") or ref.visibility or "").lower()
+        (extracted / _META).write_text(
+            json.dumps({"benchmark_id": ref.benchmark_id, "sha256": ref.sha256, "visibility": visibility}),
+            encoding="utf-8",
+        )
         (extracted / _VERIFIED).write_text(ref.sha256 + "\n", encoding="utf-8")
         if final.exists():
             shutil.rmtree(final, ignore_errors=True)
@@ -118,7 +106,31 @@ def ensure_benchmark(api: Api, ref: BenchmarkRef, cache_dir: Path) -> Path:
     return bundle_root(final)
 
 
-# ---------------------------------------------------------------- the repositories
+def evict_inactive_private(cache_dir: Path, active_sha256s: set[str]) -> int:
+    """Remove cached private benchmarks that are no longer referenced by any active job in the queue."""
+    bench_root = cache_dir / "benchmarks"
+    if not bench_root.is_dir():
+        return 0
+    evicted = 0
+    for entry in list(bench_root.iterdir()):
+        if not entry.is_dir() or entry.name.startswith(".tmp") or entry.name.lower() in active_sha256s:
+            continue
+        meta_path = entry / _META
+        visibility = ""
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                visibility = str(meta.get("visibility") or "").lower()
+            except (OSError, ValueError):
+                visibility = "private"
+        if visibility == "private":
+            log.info("evicting inactive private benchmark %s", entry.name[:12])
+            shutil.rmtree(entry, ignore_errors=True)
+            evicted += 1
+    return evicted
+
+
+# ---------------------------------------------------------------- git repositories
 
 GIT_TIMEOUT_S = 900
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -130,11 +142,23 @@ class RepoCache:
         self._run = run
 
     def _git(self, args: list[str], cwd: Path | None = None) -> str:
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1",
-               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        env = {
+            **os.environ,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_LFS_SKIP_SMUDGE": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
         try:
-            done = self._run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True,
-                             timeout=GIT_TIMEOUT_S, check=False)
+            done = self._run(
+                ["git", *args],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=GIT_TIMEOUT_S,
+                check=False,
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise Deferred(f"git {args[0]} could not run: {type(exc).__name__}") from exc
         if done.returncode != 0:
@@ -145,8 +169,10 @@ class RepoCache:
         if not (path / ".git").exists():
             return False
         try:
-            return (self._git(["rev-parse", "HEAD"], path) == commit
-                    and not self._git(["status", "--porcelain", "--ignored"], path))
+            return (
+                self._git(["rev-parse", "HEAD"], path) == commit
+                and not self._git(["status", "--porcelain", "--ignored"], path)
+            )
         except Deferred:
             return False
 
@@ -155,7 +181,7 @@ class RepoCache:
         normalized = normalize_repo_url(url)
         if normalized is None:
             raise Deferred("repository link is not https://github.com/<org>/<repo>")
-        if not is_commit(commit):  # also keeps the commit from being a path
+        if not is_commit(commit):
             raise Deferred(f"{normalized}: the pin is not a full commit SHA")
         slug = normalized.removeprefix("https://github.com/").replace("/", "__")
         final = self.root / slug / commit
@@ -176,13 +202,44 @@ class RepoCache:
             scratch.rename(final)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        for path in [final, *final.rglob("*")]:  # readable by the sandbox whatever the umask was
+        for path in [final, *final.rglob("*")]:
             if not path.is_symlink():
                 executable = path.is_dir() or bool(path.stat().st_mode & 0o100)
                 path.chmod(0o755 if executable else 0o644)
         return final
 
-    def for_job(self, task: tuple[str, str], evaluator: tuple[str, str], comm: tuple[str, str],
-                ) -> tuple[Path, Path, Path]:
-        """(task package, isaac-eval, brain-comm), each a ``(repository link, commit)`` pair the challenge pins."""
+    def for_job(
+        self,
+        task: tuple[str, str],
+        evaluator: tuple[str, str],
+        comm: tuple[str, str],
+    ) -> tuple[Path, Path, Path]:
+        """(task package, evaluator repo, brain-comm), each a ``(repository link, commit)`` pair."""
         return self.checkout(*task), self.checkout(*evaluator), self.checkout(*comm)
+
+    def prune_lru(self, keep_commits: set[str], *, max_entries: int = 24) -> int:
+        """Evict oldest unpinned commit checkouts when total cached checkouts exceed ``max_entries``."""
+        if not self.root.is_dir():
+            return 0
+        entries: list[tuple[float, Path]] = []
+        for slug_dir in self.root.iterdir():
+            if not slug_dir.is_dir():
+                continue
+            for commit_dir in slug_dir.iterdir():
+                if not commit_dir.is_dir() or commit_dir.name.startswith(".tmp"):
+                    continue
+                if commit_dir.name in keep_commits:
+                    continue
+                try:
+                    mtime = commit_dir.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                entries.append((mtime, commit_dir))
+        if len(entries) <= max_entries:
+            return 0
+        entries.sort(key=lambda item: item[0])
+        removed = 0
+        for _mtime, victim in entries[: len(entries) - max_entries]:
+            shutil.rmtree(victim, ignore_errors=True)
+            removed += 1
+        return removed
