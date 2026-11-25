@@ -9,10 +9,11 @@ A job ends in one of four ways:
 
 * ``scored``      the evaluation produced a score. Posted.
 * ``failed``      the submission is wrong (hash mismatch, ``brain-comm check`` refusal, no socket, no result).
-                  Posted with a short reason the miner can act on.
+                  Posted with a short reason the miner can act on. A challenge whose pins are missing or not allowed
+                  here is also posted as ``failed`` (``PinError``), with a reason that names the challenge.
 * ``unavailable`` the model could not be downloaded at the pinned commit. Posted.
-* deferred        the problem is on this validator (no pin for a repo, Docker down, disk full, a tag instead
-                  of a digest). Nothing is posted, so no miner is blamed; the job is tried again later.
+* deferred        the problem is on this validator (Docker down, disk full, a pinned commit that cannot be fetched).
+                  Nothing is posted, so no miner is blamed; the job is tried again later.
 
 ``error`` text is stored by the platform and shown to the miner who submitted. It never carries the miner's
 read token, a host path, or anything from the private benchmark.
@@ -45,6 +46,13 @@ class JobFailure(Exception):
 
 class Failed(JobFailure):
     status = "failed"
+
+
+class PinError(Failed):
+    """The challenge's pins are missing, malformed, or name something this validator does not allow.
+
+    Posted as an error like any ``failed`` result, so the platform's admins see why the challenge cannot run. The
+    reason names the challenge's configuration, not the miner's submission."""
 
 
 class Unavailable(JobFailure):

@@ -45,19 +45,21 @@ def normalize_repo_url(url: object) -> str | None:
 
 @dataclass(frozen=True)
 class Pins:
-    """Commits this validator trusts. The platform stores repository links without a commit."""
+    """Limits on one evaluation. Commits and the sandbox image are not here: each challenge carries its own."""
 
     eval_timeout_s: int
-    brain_comm_repo: str
-    brain_comm_commit: str | None  # None: the latest commit of brain_comm_repo
-    repos: dict[str, str]  # optional freeze, normalized URL -> commit; other repositories run at their latest commit
 
-    def commit_for(self, url: object) -> tuple[str, str] | None:
-        """(normalized URL, commit) for a repository the job names, or None when it is not pinned."""
-        normalized = normalize_repo_url(url)
-        if normalized is None or normalized not in self.repos:
-            return None
-        return normalized, self.repos[normalized]
+
+@dataclass(frozen=True)
+class RepoSettings:
+    """Which GitHub organisations a challenge may name. Empty: any ``https://github.com/<org>/<repo>``."""
+
+    allowed_orgs: tuple[str, ...] = ()
+
+    def allows(self, normalized_url: str) -> bool:
+        if not self.allowed_orgs:
+            return True
+        return normalized_url.removeprefix("https://github.com/").split("/", 1)[0] in self.allowed_orgs
 
 
 @dataclass(frozen=True)
@@ -72,9 +74,8 @@ class BrainSettings:
 
 @dataclass(frozen=True)
 class SandboxSettings:
-    """The published sandbox image. A tag never runs: ``image`` is ``ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…``."""
+    """Limits for the sandbox. The image is the challenge's: it must match ``image_pattern`` and carry its digest."""
 
-    image: str
     image_pattern: str = DEFAULT_SANDBOX_IMAGE_PATTERN
     memory: str = "32g"
     shm_size: str = "8g"
@@ -109,6 +110,7 @@ class Config:
     runtime: RuntimeSettings
     brain: BrainSettings
     sandbox: SandboxSettings
+    repos: RepoSettings
     pins: Pins
     extra: dict[str, Any] = field(default_factory=dict)
     api_key: str | None = field(default=None, repr=False)  # api.key
@@ -151,40 +153,28 @@ def _text(value: object, where: str) -> str:
     return value.strip()
 
 
-def _commit(value: object, where: str) -> str:
-    if not isinstance(value, str) or not _HEX40.match(value):
-        raise ConfigError(f"{where} must be a full 40-character lowercase commit sha")
-    return value
+def is_commit(value: object) -> bool:
+    """A full 40-character lowercase commit SHA. A branch, tag or short SHA is not a pin."""
+    return isinstance(value, str) and _HEX40.match(value) is not None
 
 
 def parse_pins(data: object) -> Pins:
-    raw = _take(data, "pins", ("eval_timeout_s", "brain_comm_repo", "brain_comm_commit", "repos"))
-    brain_comm_repo = normalize_repo_url(raw.get("brain_comm_repo", "https://github.com/Unidroid-AI/brain-comm"))
-    if brain_comm_repo is None:
-        raise ConfigError("pins.brain_comm_repo must be https://github.com/<org>/<repo>")
-    repos_raw = raw.get("repos") or {}
-    if not isinstance(repos_raw, dict):
-        raise ConfigError("pins.repos must map a repository URL to a commit")
-    repos: dict[str, str] = {}
-    for url, commit in repos_raw.items():
-        normalized = normalize_repo_url(url)
-        if normalized is None:
-            raise ConfigError(f"pins.repos: {url!r} must be https://github.com/<org>/<repo>")
-        if normalized in repos:
-            raise ConfigError(f"pins.repos: {url!r} is listed twice")
-        repos[normalized] = _commit(commit, f"pins.repos[{url}]")
-    return Pins(
-        eval_timeout_s=int(_number(raw.get("eval_timeout_s", 7200), "pins.eval_timeout_s", minimum=60, integer=True)),
-        brain_comm_repo=brain_comm_repo,
-        brain_comm_commit=(_commit(raw["brain_comm_commit"], "pins.brain_comm_commit")
-                           if raw.get("brain_comm_commit") else None),
-        repos=repos,
-    )
+    raw = _take(data, "pins", ("eval_timeout_s",))
+    return Pins(eval_timeout_s=int(_number(raw.get("eval_timeout_s", 7200), "pins.eval_timeout_s", minimum=60,
+                                           integer=True)))
+
+
+def parse_repos(data: object) -> RepoSettings:
+    raw = _take(data, "repos", ("allowed_orgs",))
+    orgs = raw.get("allowed_orgs") or []
+    if not isinstance(orgs, list) or not all(isinstance(o, str) and o.strip() for o in orgs):
+        raise ConfigError("repos.allowed_orgs must be a list of GitHub organisation names")
+    return RepoSettings(allowed_orgs=tuple(sorted({o.strip().lower() for o in orgs})))
 
 
 def parse_config(data: object) -> Config:
     top = _take(data, "config", ("api", "wallet", "chain", "mode", "polling", "weights", "runtime", "brain",
-                                 "sandbox", "pins"))
+                                 "sandbox", "repos", "pins"))
     api = _take(top.get("api"), "api", ("url", "timeout_s", "key"))
     wallet = _take(top.get("wallet"), "wallet", ("name", "hotkey", "path"))
     chain = _take(top.get("chain"), "chain", ("network", "netuid"))
@@ -194,7 +184,7 @@ def parse_config(data: object) -> Config:
                                                     "min_free_gb", "fetch_attempts"))
     brain = _take(top.get("brain"), "brain", ("image_pattern", "memory", "pids_limit", "replicas",
                                               "check_timeout_s", "pull_timeout_s"))
-    sandbox = _take(top.get("sandbox"), "sandbox", ("image", "image_pattern", "memory", "shm_size", "pids_limit",
+    sandbox = _take(top.get("sandbox"), "sandbox", ("image_pattern", "memory", "shm_size", "pids_limit",
                                                    "network", "pull_timeout_s"))
 
     mode = top.get("mode", "full")
@@ -213,14 +203,9 @@ def parse_config(data: object) -> Config:
     if not isinstance(sandbox_pattern, str) or not sandbox_pattern.strip():
         raise ConfigError("sandbox.image_pattern must be a non-empty string")
     try:
-        sandbox_re = re.compile(sandbox_pattern)
+        re.compile(sandbox_pattern)
     except re.error as exc:
         raise ConfigError(f"sandbox.image_pattern is not a regular expression: {exc}") from exc
-    if "image" not in sandbox:
-        raise ConfigError("sandbox.image is required")
-    sandbox_image = _text(sandbox["image"], "sandbox.image")
-    if sandbox_re.fullmatch(sandbox_image) is None:
-        raise ConfigError("sandbox.image must be pinned by digest (ghcr.io/unidroid-ai/sandbox-<engine>@sha256:...)")
 
     return Config(
         api_url=_text(api.get("url", "https://api.unidroid.ai"), "api.url").rstrip("/"),
@@ -255,7 +240,6 @@ def parse_config(data: object) -> Config:
                                        integer=True)),
         ),
         sandbox=SandboxSettings(
-            image=sandbox_image,
             image_pattern=sandbox_pattern,
             memory=_text(sandbox.get("memory", "32g"), "sandbox.memory"),
             shm_size=_text(sandbox.get("shm_size", "8g"), "sandbox.shm_size"),
@@ -264,6 +248,7 @@ def parse_config(data: object) -> Config:
             pull_timeout_s=int(_number(sandbox.get("pull_timeout_s", 7200), "sandbox.pull_timeout_s", minimum=60,
                                        integer=True)),
         ),
+        repos=parse_repos(top.get("repos")),
         pins=parse_pins(top.get("pins")),
     )
 

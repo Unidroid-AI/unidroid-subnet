@@ -327,23 +327,11 @@ def test_startup_needs_docker(rig):
         rig.validator.startup()
 
 
-def test_startup_pulls_a_missing_sandbox_image(rig):
+def test_startup_does_not_need_a_sandbox_image(rig):
+    """Challenges name their own image; it is pulled when a job needs it, not at startup."""
     rig.docker.present = False
     rig.validator.startup()
-    assert ["pull", rig.cfg.sandbox.image] in rig.docker.calls
-
-
-def test_startup_refuses_a_sandbox_image_without_its_digest(rig):
-    rig.docker.digests = ["ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "f" * 64]
-    with pytest.raises(StartupError, match="pinned digest"):
-        rig.validator.startup()
-
-
-def test_startup_reports_a_failed_sandbox_pull(rig):
-    rig.docker.present = False
-    rig.docker.pull_error = DockerError("docker pull failed: denied")
-    with pytest.raises(StartupError, match="denied"):
-        rig.validator.startup()
+    assert not [c for c in rig.docker.calls if c and c[0] == "pull"]
 
 
 def test_startup_needs_git(rig, monkeypatch):
@@ -356,9 +344,19 @@ def test_startup_removes_what_a_dead_validator_left(rig, monkeypatch):
     monkeypatch.setattr(validator_module.shutil, "which", lambda name: "/usr/bin/git")
     rig.docker.leftovers = ["unidroid-brain-1-aa", "unidroid-sandbox-1-aa", "other-container"]
     (rig.cfg.jobs_dir / "1-aa").mkdir()
-    rig.validator.startup()
+    rig.validator.startup(clean=True)
     assert rig.docker.removed == ["unidroid-brain-1-aa", "unidroid-sandbox-1-aa"]
     assert [p.name for p in rig.runner.runtime.removed] == ["1-aa"]
+
+
+def test_a_plain_startup_check_leaves_a_running_job_alone(rig, monkeypatch):
+    monkeypatch.setattr(validator_module.shutil, "which", lambda name: "/usr/bin/git")
+    rig.docker.leftovers = ["unidroid-brain-1-aa", "unidroid-sandbox-1-aa"]
+    (rig.cfg.jobs_dir / "1-aa").mkdir()
+    rig.validator.startup()
+    assert rig.docker.removed == []
+    assert rig.runner.runtime.removed == []
+    assert (rig.cfg.jobs_dir / "1-aa").is_dir()
 
 
 # ---------------------------------------------------------------- weights

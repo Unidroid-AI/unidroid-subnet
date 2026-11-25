@@ -229,6 +229,12 @@ class Job:
     benchmarks: tuple[BenchmarkRef, ...]
     bundle: BundleRef | None
     payload: dict[str, Any] = field(repr=False)
+    # What the challenge pins. Empty when the platform sent none; the runner refuses such a job with an error.
+    task_commit: str = ""
+    eval_commit: str = ""
+    sandbox_image: str = ""
+    brain_comm_repo: str = ""
+    brain_comm_commit: str = ""
 
 
 def _str(raw: dict, key: str, where: str = "job") -> str:
@@ -329,4 +335,9 @@ def parse_job(raw: object) -> Job:
         benchmarks=tuple(benchmarks),
         bundle=bundle,
         payload=payload if isinstance(payload, dict) else {},
+        task_commit=str(raw.get("task_commit") or ""),
+        eval_commit=str(raw.get("eval_commit") or ""),
+        sandbox_image=str(raw.get("sandbox_image") or ""),
+        brain_comm_repo=str(raw.get("brain_comm_repo") or ""),
+        brain_comm_commit=str(raw.get("brain_comm_commit") or ""),
     )

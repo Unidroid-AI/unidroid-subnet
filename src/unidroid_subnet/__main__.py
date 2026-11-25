@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--log-level", default="info", choices=("debug", "info", "warning", "error"))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("run", help="evaluate jobs and set weights")
-    sub.add_parser("check", help="validate the config, the platform, Docker and the sandbox image")
+    sub.add_parser("check", help="validate the config, the platform, Docker and git")
     preview = sub.add_parser("weights", help="show the weight vector from the live targets and metagraph")
     preview.add_argument("--apply", action="store_true", help="set the weights on chain instead of printing them")
     args = parser.parse_args(argv)

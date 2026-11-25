@@ -11,10 +11,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from helpers import EVAL_YAML, IMAGE, FakeClock, FakeDocker, make_config, mount_source
+from helpers import EVAL_YAML, IMAGE, SANDBOX_IMAGE, FakeClock, FakeDocker, make_config, mount_source
 
 from unidroid_subnet import runtime
-from unidroid_subnet.errors import Deferred, Failed
+from unidroid_subnet.errors import Deferred, Failed, PinError
 from unidroid_subnet.runtime import (
     BrainRuntime,
     DockerError,
@@ -113,7 +113,7 @@ def test_the_brain_has_a_gpu_but_no_network_benchmark_or_write_access_to_the_sub
 
 
 def sandbox(cfg, **kw):
-    args = dict(benchmark_id="franka-tabletop-v13", socket_dir="/run/brain", sockets="/h/run", config_dir="/h/config",
+    args = dict(image=SANDBOX_IMAGE, benchmark_id="franka-tabletop-v13", socket_dir="/run/brain", sockets="/h/run", config_dir="/h/config",
                 out_dir="/h/out", task="/h/task", evaluator="/h/eval", comm="/h/comm", benchmark="/h/bench")
     args.update(kw)
     return runtime.sandbox_command(cfg, "unidroid-sandbox-x", **args)
@@ -124,7 +124,7 @@ def test_the_sandbox_has_the_benchmark_and_no_miner_code(cfg):
     assert "/h/bench:/benchmark/franka-tabletop-v13:ro" in cmd
     assert all(src in cmd for src in ("/h/task:/src/task:ro", "/h/eval:/src/eval:ro", "/h/comm:/src/brain-comm:ro"))
     assert "/submission" not in flat(cmd) and "weights" not in flat(cmd)
-    assert cmd[-1] == cfg.sandbox.image
+    assert cmd[-1] == SANDBOX_IMAGE
 
 
 def test_the_sandbox_has_no_network_and_only_one_capability(cfg):
@@ -191,7 +191,8 @@ class Env:
         self.inputs = EvalInputs(
             label="7-abc", job_dir=job_dir, submission=self.submission, eval_config=EVAL_YAML,
             view=parse_eval_config(EVAL_YAML), brain_image=IMAGE, task=dirs["task"], evaluator=dirs["eval"],
-            comm=dirs["comm"], benchmark=dirs["bench"])
+            comm=dirs["comm"], benchmark=dirs["bench"],
+            sandbox_image=SANDBOX_IMAGE)
 
     def commands(self, word):
         return [c for c in self.docker.calls if word in c]
@@ -468,6 +469,44 @@ def test_a_failed_pull_is_deferred(env):
         env.rt.ensure_image(IMAGE)
 
 
+# ------------------------------------------------------------------ the sandbox image
+
+
+def test_ensure_sandbox_image_only_takes_what_the_pattern_allows(env):
+    for bad in ("ghcr.io/unidroid-ai/sandbox-isaaclab:latest", "ghcr.io/evil/sandbox-mujoco@sha256:" + "a" * 64,
+                "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "a" * 63, ""):
+        with pytest.raises(PinError, match="not allowed"):
+            env.rt.ensure_sandbox_image(bad)
+    assert not env.docker.calls
+
+
+def test_ensure_sandbox_image_pulls_only_when_absent_and_checks_the_digest(env):
+    env.rt.ensure_sandbox_image(SANDBOX_IMAGE)
+    assert ["pull", SANDBOX_IMAGE] not in env.docker.calls
+    env.docker.present = False
+    env.rt.ensure_sandbox_image(SANDBOX_IMAGE)
+    assert ["pull", SANDBOX_IMAGE] in env.docker.calls
+    other = "ghcr.io/unidroid-ai/sandbox-mujoco@sha256:" + "9" * 64  # another challenge, another sandbox
+    env.docker.present = False
+    env.rt.ensure_sandbox_image(other)
+    assert ["pull", other] in env.docker.calls
+    env.docker.digests = ["ghcr.io/unidroid-ai/sandbox-mujoco@sha256:" + "f" * 64]
+    with pytest.raises(Deferred, match="pinned digest"):
+        env.rt.ensure_sandbox_image(other)
+    env.docker.digests = None
+    env.docker.pull_error = DockerError("docker pull failed: denied")
+    env.docker.present = False
+    with pytest.raises(Deferred, match="denied"):
+        env.rt.ensure_sandbox_image(other)
+
+
+def test_the_sandbox_pattern_is_the_operators_allowlist(tmp_path):
+    local = Env(tmp_path, sandbox={"image_pattern": r"^ghcr\.io/unidroid-ai/sandbox-mujoco@sha256:[0-9a-f]{64}$"})
+    with pytest.raises(PinError):
+        local.rt.ensure_sandbox_image(SANDBOX_IMAGE)
+    local.rt.ensure_sandbox_image("ghcr.io/unidroid-ai/sandbox-mujoco@sha256:" + "1" * 64)
+
+
 # ------------------------------------------------------------------ cleanup
 
 
@@ -492,9 +531,11 @@ def test_remove_tree_falls_back_to_docker_for_root_owned_files(env, monkeypatch)
             return  # the first attempt cannot delete root-owned files
         real(path, ignore_errors=ignore_errors)
 
+    env.rt.ensure_sandbox_image(SANDBOX_IMAGE)  # the image the last job ran in is what scrubs
     monkeypatch.setattr(shutil, "rmtree", fake_rmtree)
     env.rt.remove_tree(target)
     scrub = env.docker.calls[0]
+    assert SANDBOX_IMAGE in scrub
     assert "rm" in scrub and "--network" in scrub and "none" in scrub and f"{target.resolve()}:/job" in scrub
     assert not target.exists()
 
@@ -504,6 +545,7 @@ def test_remove_tree_never_raises(env, monkeypatch):
 
     target = env.work / "jobs" / "stuck"
     target.mkdir(parents=True)
+    env.rt.ensure_sandbox_image(SANDBOX_IMAGE)
     monkeypatch.setattr(shutil, "rmtree", lambda *a, **k: None)
     env.docker.scrub = DockerError("docker down")
     env.rt.remove_tree(target)  # must not raise

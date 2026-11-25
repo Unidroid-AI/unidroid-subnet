@@ -20,8 +20,6 @@ def minimal(**overrides):
     data = {
         "chain": {"netuid": 49},
         "runtime": {"work_dir": "/var/lib/unidroid"},
-        "sandbox": {"image": SANDBOX_IMAGE},
-        "pins": {"brain_comm_commit": "1" * 40, "repos": {TASK: "2" * 40, EVAL: "3" * 40}},
     }
     data.update(overrides)
     return data
@@ -50,7 +48,8 @@ def test_the_default_image_pattern_requires_a_digest():
 @pytest.mark.parametrize(
     "section, key",
     [(None, "bogus"), ("api", "bogus"), ("wallet", "bogus"), ("chain", "bogus"), ("polling", "bogus"),
-     ("weights", "bogus"), ("runtime", "bogus"), ("brain", "bogus"), ("sandbox", "bogus"), ("pins", "bogus")],
+     ("weights", "bogus"), ("runtime", "bogus"), ("brain", "bogus"), ("sandbox", "bogus"), ("pins", "bogus"),
+     ("repos", "bogus")],
 )
 def test_unknown_keys_are_errors_at_every_level(section, key):
     data = minimal()
@@ -65,14 +64,22 @@ def test_unknown_keys_are_errors_at_every_level(section, key):
 def test_required_settings():
     with pytest.raises(ConfigError, match="chain.netuid"):
         parse_config(minimal(chain={}))
-    assert parse_config(minimal(pins=None)).pins.repos == {}  # pins are optional: repositories come from the challenge\n
+    assert parse_config(minimal(pins=None)).pins.eval_timeout_s == 7200  # nothing challenge-specific is required
 
-@pytest.mark.parametrize("commit", ["main", "A" * 40, "1" * 39, "1" * 41, 12, None])
-def test_pins_need_a_full_lowercase_commit(commit):
-    data = minimal()
-    data["pins"]["repos"][TASK] = commit
-    with pytest.raises(ConfigError, match="40-character"):
-        parse_config(data)
+
+def test_challenge_specific_settings_are_gone_from_the_config():
+    """Commits and the sandbox image come from the challenge. An old config that sets them is told so, loudly."""
+    with pytest.raises(ConfigError, match="unknown key.*image"):
+        parse_config(minimal(sandbox={"image": SANDBOX_IMAGE}))
+    for key in ("repos", "brain_comm_commit", "brain_comm_repo"):
+        with pytest.raises(ConfigError, match=f"unknown key.*{key}"):
+            parse_config(minimal(pins={key: {}}))
+
+
+@pytest.mark.parametrize("value", ["main", "A" * 40, "1" * 39, "1" * 41, 12, None, "../../etc"])
+def test_only_a_full_lowercase_commit_is_a_commit(value):
+    assert not config.is_commit(value)
+    assert config.is_commit("0123456789abcdef" * 2 + "01234567")
 
 
 @pytest.mark.parametrize("url", ["http://github.com/a/b", "https://gitlab.com/a/b", "https://github.com/a",
@@ -80,10 +87,6 @@ def test_pins_need_a_full_lowercase_commit(commit):
                                  "https://github.com/a/b?x=1", "https://github.com/a/..", 5, None])
 def test_only_plain_github_repositories_are_accepted(url):
     assert normalize_repo_url(url) is None
-    data = minimal()
-    data["pins"]["repos"] = {url: "2" * 40} if isinstance(url, str) else {"x": "2" * 40}
-    with pytest.raises(ConfigError):
-        parse_config(data)
 
 
 def test_repository_urls_are_normalized():
@@ -92,20 +95,16 @@ def test_repository_urls_are_normalized():
         assert normalize_repo_url(url) == "https://github.com/unidroid-ai/isaac-eval"
 
 
-def test_pins_find_a_repository_whatever_its_spelling():
-    pins = parse_config(minimal()).pins
-    assert pins.commit_for("https://github.com/unidroid-ai/TASK-franka-tabletop.git") == (
-        "https://github.com/unidroid-ai/task-franka-tabletop", "2" * 40)
-    assert pins.commit_for("https://github.com/unidroid-ai/other") is None
-    assert pins.commit_for("https://evil.example/unidroid-ai/isaac-eval") is None
-    assert pins.commit_for(None) is None
-
-
-def test_two_spellings_of_one_repository_are_a_conflict():
-    data = minimal()
-    data["pins"]["repos"] = {TASK: "2" * 40, TASK.lower() + ".git": "3" * 40}
-    with pytest.raises(ConfigError, match="listed twice"):
-        parse_config(data)
+def test_the_repository_allowlist_matches_any_spelling_of_the_organisation():
+    open_ = parse_config(minimal()).repos
+    assert open_.allowed_orgs == () and open_.allows("https://github.com/anyone/anything")
+    limited = parse_config(minimal(repos={"allowed_orgs": ["Unidroid-AI"]})).repos
+    assert limited.allowed_orgs == ("unidroid-ai",)
+    assert limited.allows(normalize_repo_url(TASK)) and limited.allows(normalize_repo_url(EVAL))
+    assert not limited.allows("https://github.com/evil/isaac-eval")
+    for bad in ("unidroid-ai", [""], [5]):
+        with pytest.raises(ConfigError, match="allowed_orgs"):
+            parse_config(minimal(repos={"allowed_orgs": bad}))
 
 
 def test_modes_and_numbers_are_validated():
@@ -128,29 +127,27 @@ def test_a_bad_image_pattern_is_an_error():
     with pytest.raises(ConfigError, match="regular expression"):
         parse_config(minimal(brain={"image_pattern": "("}))
     with pytest.raises(ConfigError, match="regular expression"):
-        parse_config(minimal(sandbox={"image": SANDBOX_IMAGE, "image_pattern": "("}))
+        parse_config(minimal(sandbox={"image_pattern": "("}))
 
 
-def test_the_sandbox_image_must_be_a_published_digest():
+def test_the_sandbox_image_pattern_is_the_allowlist_for_challenge_images():
+    import re
+
     cfg = parse_config(minimal())
-    assert cfg.sandbox.image == SANDBOX_IMAGE
     assert cfg.sandbox.image_pattern == config.DEFAULT_SANDBOX_IMAGE_PATTERN
-    with pytest.raises(ConfigError, match="sandbox.image is required"):
-        parse_config(minimal(sandbox={}))
-    for image in ("ghcr.io/unidroid-ai/sandbox-mujoco@sha256:" + "a" * 64,
-                  "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "b" * 64):
-        assert parse_config(minimal(sandbox={"image": image})).sandbox.image == image
+    pattern = re.compile(cfg.sandbox.image_pattern)
+    for image in ("ghcr.io/unidroid-ai/sandbox-mujoco@sha256:" + "a" * 64, SANDBOX_IMAGE):
+        assert pattern.fullmatch(image)
     for image in ("unidroid-sandbox:isaacsim6.1-lab3.0", "ghcr.io/unidroid-ai/sandbox-isaaclab:latest",
                   "ghcr.io/unidroid-ai/sandbox@sha256:" + "a" * 64, "ghcr.io/evil/sandbox-mujoco@sha256:" + "a" * 64,
                   "ghcr.io/unidroid-ai/sandbox-IsaacLab@sha256:" + "a" * 64,
                   "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "a" * 63):
-        with pytest.raises(ConfigError, match="pinned by digest"):
-            parse_config(minimal(sandbox={"image": image}))
+        assert not pattern.fullmatch(image), image
 
 
 def test_host_work_dir_and_overrides():
     cfg = parse_config(minimal(runtime={"work_dir": "/work", "host_work_dir": "/srv/work", "gpus": '"device=0,1"'},
-                               brain={"replicas": 2}, sandbox={"image": SANDBOX_IMAGE, "network": "unidroid-restricted"}))
+                               brain={"replicas": 2}, sandbox={"network": "unidroid-restricted"}))
     assert cfg.runtime.host_work_dir == Path("/srv/work") and cfg.runtime.gpus == '"device=0,1"'
     assert cfg.brain.replicas == 2 and cfg.sandbox.network == "unidroid-restricted"
 
@@ -174,7 +171,7 @@ CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
 def test_the_shipped_example_config_parses_and_keeps_the_safe_defaults():
     cfg = load_config(CONFIG_DIR / "validator.example.yaml")
-    assert cfg.mode == "full" and cfg.sandbox.network == "none" and not cfg.pins.repos
+    assert cfg.mode == "full" and cfg.sandbox.network == "none" and not cfg.repos.allowed_orgs
     assert cfg.brain.image_pattern == config.DEFAULT_IMAGE_PATTERN
     assert cfg.runtime.host_work_dir is None
 

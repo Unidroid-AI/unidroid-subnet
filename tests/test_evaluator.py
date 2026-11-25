@@ -7,10 +7,10 @@ import json
 
 import pytest
 from helpers import (
-    EVAL_REPO,
+    HEX_A,
+    HEX_B,
     HEX_C,
     IMAGE,
-    TASK_REPO,
     FakeApi,
     FakeClock,
     FakeDocker,
@@ -38,8 +38,9 @@ class FakeRepos:
             d.mkdir(parents=True, exist_ok=True)
         self.calls = 0
 
-    def for_job(self, pins, task_repo, eval_repo):
+    def for_job(self, task, evaluator, comm):
         self.calls += 1
+        self.last = (task, evaluator, comm)
         return tuple(self.dirs)
 
 
@@ -260,7 +261,52 @@ def test_a_sandbox_that_cannot_start_is_deferred(rig):
 def test_the_eval_commit_is_the_evaluator_version(tmp_path, monkeypatch):
     rig = Rig(tmp_path, monkeypatch)
     assert rig.runner.run(rig.job()).results["evaluator"]["version"] == HEX_C[:12]
-    assert rig.cfg.pins.commit_for(EVAL_REPO)[1] == HEX_C and rig.cfg.pins.commit_for(TASK_REPO)
+    # The commits that were checked out are the ones the job (that is, the challenge) pins.
+    assert rig.repos.last == (("https://github.com/unidroid-ai/task-franka-tabletop", HEX_B),
+                              ("https://github.com/unidroid-ai/isaac-eval", HEX_C),
+                              ("https://github.com/unidroid-ai/brain-comm", HEX_A))
+
+
+def test_the_sandbox_that_runs_is_the_challenges_image(rig):
+    other = "ghcr.io/unidroid-ai/sandbox-mujoco@sha256:" + "7" * 64
+    rig.docker.present = False
+    assert rig.runner.run(rig.job(sandbox_image=other)).status == "scored"
+    assert ["pull", other] in rig.docker.calls
+    assert rig.docker.calls[-1][-1] == other  # the last container started is the sandbox, in that image
+
+
+@pytest.mark.parametrize("missing", ["task_commit", "eval_commit", "sandbox_image", "brain_comm_repo",
+                                     "brain_comm_commit"])
+def test_a_challenge_without_a_pin_is_an_error_for_the_platform_and_runs_nothing(rig, missing):
+    outcome = rig.runner.run(rig.job(**{missing: ""}))
+    assert outcome.status == "failed" and f"no {missing}" in outcome.error
+    assert rig.repos.calls == 0 and rig.docker.calls == [] and rig.benchmark_calls == []
+
+
+@pytest.mark.parametrize("field", ["task_commit", "eval_commit", "brain_comm_commit"])
+@pytest.mark.parametrize("value", ["main", "v1.0.0", "abc123", "A" * 40])
+def test_a_branch_tag_or_short_sha_is_not_a_pin(rig, field, value):
+    outcome = rig.runner.run(rig.job(**{field: value}))
+    assert outcome.status == "failed" and field in outcome.error and "40-character" in outcome.error
+    assert rig.repos.calls == 0
+
+
+def test_a_repository_the_operator_does_not_allow_is_an_error(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch, repos={"allowed_orgs": ["unidroid-ai"]})
+    assert rig.runner.run(rig.job()).status == "scored"
+    outcome = rig.runner.run(rig.job(eval_repo="https://github.com/evil/isaac-eval"))
+    assert outcome.status == "failed" and "eval_repo" in outcome.error and "allowed_orgs" in outcome.error
+    bad_link = rig.runner.run(rig.job(task_repo="https://gitlab.com/a/b"))
+    assert bad_link.status == "failed" and "task_repo" in bad_link.error
+
+
+@pytest.mark.parametrize("image", ["ghcr.io/unidroid-ai/sandbox-isaaclab:latest",
+                                   "ghcr.io/evil/sandbox-isaaclab@sha256:" + "a" * 64])
+def test_a_sandbox_image_the_operator_does_not_allow_is_an_error_and_is_never_pulled(rig, image):
+    outcome = rig.runner.run(rig.job(sandbox_image=image))
+    assert outcome.status == "failed" and "sandbox.image_pattern" in outcome.error
+    assert not [c for c in rig.docker.calls if c and c[0] == "pull"]
+    assert rig.leftovers() == []
 
 
 def test_the_brain_image_given_to_docker_is_the_jobs_pinned_digest(rig):

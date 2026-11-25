@@ -26,7 +26,7 @@ from pathlib import Path
 import yaml
 
 from .config import Config
-from .errors import Deferred, Failed, sanitize
+from .errors import Deferred, Failed, PinError, sanitize
 
 # ---------------------------------------------------------------- the Docker CLI
 
@@ -223,11 +223,11 @@ def brain_command(cfg: Config, name: str, image: str, submission: str, sockets: 
     ]
 
 
-def sandbox_command(cfg: Config, name: str, *, benchmark_id: str, socket_dir: str, sockets: str, config_dir: str,
+def sandbox_command(cfg: Config, name: str, *, image: str, benchmark_id: str, socket_dir: str, sockets: str, config_dir: str,
                     out_dir: str, task: str, evaluator: str, comm: str, benchmark: str) -> list[str]:
     """Isaac Sim/Lab and ``isaac-eval``: GPU, the private benchmark, pinned sources read-only, no miner code.
 
-    ``cfg.sandbox.image`` is a published digest (``ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…``). The entrypoint in that
+    ``image`` is the challenge's published digest (``ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…``). The entrypoint in that
     image installs the mounted task package and brain-comm offline and runs the mounted isaac-eval.
 
     ``DAC_READ_SEARCH`` is the one capability kept, because Isaac Sim resolves symlinks inside its own install.
@@ -247,7 +247,7 @@ def sandbox_command(cfg: Config, name: str, *, benchmark_id: str, socket_dir: st
         "-v", f"{task}:/src/task:ro", "-v", f"{evaluator}:/src/eval:ro", "-v", f"{comm}:/src/brain-comm:ro",
         "-v", f"{benchmark}:/benchmark/{benchmark_id}:ro",
         "-v", f"{config_dir}:/config:ro", "-v", f"{out_dir}:/out",
-        cfg.sandbox.image,
+        image,
     ]
 
 
@@ -265,6 +265,7 @@ class EvalInputs:
     evaluator: Path
     comm: Path
     benchmark: Path
+    sandbox_image: str
 
 
 def _open_dir(path: Path) -> Path:
@@ -290,6 +291,7 @@ class BrainRuntime:
         self.paths = paths
         self._sleep = sleep
         self._clock = clock
+        self._scrub_image: str | None = None  # the last sandbox image used, for `rm` in remove_tree
 
     # ---- image
 
@@ -305,6 +307,25 @@ class BrainRuntime:
                 raise Deferred(f"the local brain image does not carry the pinned digest {digest[:19]}")
         except DockerError as exc:
             raise Deferred(str(exc)) from exc
+
+    def ensure_sandbox_image(self, image: str) -> None:
+        """Pull the challenge's sandbox image only when it is absent, then require that it carries the digest.
+
+        The image must match ``sandbox.image_pattern``: that allowlist is the validator's only say in which
+        sandbox a challenge may run."""
+        if re.fullmatch(self.cfg.sandbox.image_pattern, image) is None:
+            raise PinError("the sandbox image is not allowed by sandbox.image_pattern "
+                             "(ghcr.io/unidroid-ai/sandbox-<engine>@sha256:...)")
+        digest = image.split("@", 1)[-1]
+        try:
+            if not self.docker.image_present(image):
+                log.info("pulling sandbox image %s", image)
+                self.docker.pull(image, timeout=self.cfg.sandbox.pull_timeout_s)
+            if not any(d.endswith(digest) for d in self.docker.image_repo_digests(image)):
+                raise Deferred(f"the local sandbox image does not carry the pinned digest {digest[:19]}")
+        except DockerError as exc:
+            raise Deferred(str(exc)) from exc
+        self._scrub_image = image
 
     # ---- the pieces
 
@@ -371,7 +392,7 @@ class BrainRuntime:
     def _run_sandbox(self, name: str, inp: EvalInputs, sockets: Path, config_dir: Path, out_dir: Path) -> bool:
         """Run the sandbox to completion. Returns True when it had to be killed for running past its time."""
         cmd = sandbox_command(
-            self.cfg, name, benchmark_id=inp.view.benchmark_env_id, socket_dir=inp.view.socket_dir,
+            self.cfg, name, image=inp.sandbox_image, benchmark_id=inp.view.benchmark_env_id, socket_dir=inp.view.socket_dir,
             sockets=self.paths.host(sockets), config_dir=self.paths.host(config_dir), out_dir=self.paths.host(out_dir),
             task=self.paths.host(inp.task), evaluator=self.paths.host(inp.evaluator), comm=self.paths.host(inp.comm),
             benchmark=self.paths.host(inp.benchmark))
@@ -396,10 +417,13 @@ class BrainRuntime:
         shutil.rmtree(path, ignore_errors=True)
         if not path.exists():
             return
+        if self._scrub_image is None:
+            log.warning("job directory %s is still on disk and no sandbox image is known to remove it", path)
+            return
         try:
             self.docker.run(["run", "--rm", "--network", "none", "--cap-drop", "ALL",
                              "--security-opt", "no-new-privileges", "--entrypoint", "rm",
-                             "-v", f"{self.paths.host(path)}:/job", self.cfg.sandbox.image, "-rf", "--", "/job"],
+                             "-v", f"{self.paths.host(path)}:/job", self._scrub_image, "-rf", "--", "/job"],
                             timeout=600)
         except (DockerError, Deferred):
             log.warning("could not scrub %s with docker", path)

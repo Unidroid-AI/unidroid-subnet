@@ -12,7 +12,6 @@ import subprocess
 import pytest
 from helpers import HEX_A
 
-from unidroid_subnet.config import Pins
 from unidroid_subnet.errors import Deferred
 from unidroid_subnet.sources import RepoCache
 
@@ -169,12 +168,20 @@ def test_a_missing_git_binary_is_deferred(tmp_path):
         RepoCache(tmp_path / "cache", run=run).checkout(URL, HEX_A)
 
 
-def test_for_job_resolves_the_three_checkouts_and_uses_the_latest_commit_when_unpinned(tmp_path, origin):
+def test_for_job_checks_out_exactly_the_three_pinned_commits(tmp_path, origin):
     bare, first, second = origin
     cache = make_cache(tmp_path, bare)
-    pins = Pins(600, "https://github.com/unidroid-ai/brain-comm", first,
-                {"https://github.com/unidroid-ai/isaac-eval": second, "https://github.com/unidroid-ai/task-x": first})
-    task, evaluator, comm = cache.for_job(pins, "https://github.com/Unidroid-AI/task-x", URL)
+    task, evaluator, comm = cache.for_job(("https://github.com/Unidroid-AI/task-x", first), (URL, second),
+                                          ("https://github.com/unidroid-ai/brain-comm", first))
     assert git(task, "rev-parse", "HEAD") == first and git(evaluator, "rev-parse", "HEAD") == second
     assert git(comm, "rev-parse", "HEAD") == first
-    # Without pins, each repository runs at the latest commit of its link.\n    latest = Pins(600, "https://github.com/unidroid-ai/brain-comm", None, {})\n    task, evaluator, comm = cache.for_job(latest, URL, URL)\n    assert git(task, "rev-parse", "HEAD") == second == git(evaluator, "rev-parse", "HEAD") == git(comm, "rev-parse", "HEAD")
+    assert task != comm  # one directory per repository and commit, never a shared "latest"
+
+
+@pytest.mark.parametrize("commit", ["main", "HEAD", "v1.0.0", "abc123", "../../x", "A" * 40, ""])
+def test_a_commit_that_is_not_a_full_sha_is_never_resolved(tmp_path, origin, commit):
+    bare, _, _ = origin
+    cache = make_cache(tmp_path, bare)
+    with pytest.raises(Deferred, match="not a full commit SHA"):
+        cache.checkout(URL, commit)
+    assert cache.calls == []

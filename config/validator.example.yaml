@@ -1,5 +1,6 @@
 # Unidroid validator configuration. Copy to config/validator.yaml and keep it private (it holds your API key).
-# Everything not listed here uses a built-in default. Task and evaluator repositories come from each challenge.
+# Everything not listed here uses a built-in default. Each challenge carries what to run: the task, evaluator and
+# brain-comm commits and the sandbox image digest. This file only limits what a challenge may ask for.
 
 api:
   key: YOUR_UNIDROID_API_KEY
@@ -11,5 +12,10 @@ wallet:
 # Required, no safe default:
 chain:
   netuid: 0                  # the subnet the platform serves
-sandbox:
-  image: ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+# Optional limits on what a challenge may name. Defaults: any GitHub repository, and only
+# ghcr.io/unidroid-ai/sandbox-<engine>@sha256:<digest> images.
+# repos:
+#   allowed_orgs: [unidroid-ai]
+# sandbox:
+#   image_pattern: '^ghcr\.io/unidroid-ai/sandbox-[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}$'

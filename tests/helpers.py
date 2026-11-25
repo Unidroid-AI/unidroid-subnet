@@ -23,6 +23,7 @@ IMAGE = "ghcr.io/unidroid-ai/brain@sha256:" + "d" * 64
 SANDBOX_IMAGE = "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "e" * 64
 TASK_REPO = "https://github.com/Unidroid-AI/task-franka-tabletop"
 EVAL_REPO = "https://github.com/Unidroid-AI/isaac-eval"
+COMM_REPO = "https://github.com/Unidroid-AI/brain-comm"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 EVAL_YAML = """\
@@ -99,6 +100,8 @@ def make_job(sub: Submission | None = None, **overrides) -> dict:
         "commit_sha": COMMIT, "hf_token": "hf_" + "x" * 30,
         "payload": {"type": "unidroid.submission"}, "signature": "00",
         "task_repo": TASK_REPO, "eval_repo": EVAL_REPO, "eval_config": EVAL_YAML,
+        "task_commit": HEX_B, "eval_commit": HEX_C, "sandbox_image": SANDBOX_IMAGE,
+        "brain_comm_repo": COMM_REPO, "brain_comm_commit": HEX_A,
         "benchmarks": [{"benchmark_id": "franka-tabletop-v13", "sha256": "e" * 64, "size_bytes": 10, "source": "hosted"}],
         "deadline": "2026-11-10T00:00:00Z", "bundle": sub.bundle,
     }
@@ -239,15 +242,13 @@ def completed(returncode=0, stdout="", stderr=""):
 
 
 def make_config(work_dir: Path, **sections):
-    """A valid Config for tests: work_dir given, no free-space requirement, both task and eval repos pinned."""
+    """A valid Config for tests: work_dir given, no free-space requirement."""
     from unidroid_subnet.config import parse_config
 
     data = {
         "chain": {"netuid": 49},
         "runtime": {"work_dir": str(work_dir), "min_free_gb": 0},
-        "sandbox": {"image": SANDBOX_IMAGE},
-        "pins": {"brain_comm_commit": HEX_A, "eval_timeout_s": 600,
-                 "repos": {TASK_REPO: HEX_B, EVAL_REPO: HEX_C}},
+        "pins": {"eval_timeout_s": 600},
     }
     for key, value in sections.items():
         data[key] = {**data.get(key, {}), **value} if isinstance(value, dict) else value

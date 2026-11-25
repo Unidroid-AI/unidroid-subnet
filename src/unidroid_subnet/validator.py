@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import threading
 import time
@@ -28,8 +29,8 @@ from typing import Any
 from . import protocol
 from .api import Api, ApiError, Job, Signer, needs_grant, parse_job, sign_result, with_grant
 from .chain import Chain, ChainError, TargetsError, compute_weights, describe, parse_targets
-from .config import Config
-from .errors import Deferred, Failed, JobFailure, TransientFetch, Unavailable, sanitize
+from .config import Config, is_commit, normalize_repo_url
+from .errors import Deferred, Failed, JobFailure, PinError, TransientFetch, Unavailable, sanitize
 from .runtime import BrainRuntime, Docker, DockerError, EvalInputs, parse_eval_config
 from .sources import RepoCache, ensure_benchmark
 from .submission import prepare_submission
@@ -179,8 +180,42 @@ class JobRunner:
             raise Deferred(f"job {job.job_id}: fetch failed: {exc}") from exc
         return with_grant(job, grant)
 
+    def _pins(self, job: Job) -> tuple[tuple[str, str], tuple[str, str], tuple[str, str]]:
+        """The ``(link, commit)`` of the task, evaluator and brain-comm the challenge pins.
+
+        The challenge decides what runs, so a missing or malformed pin, or a repository this validator does not
+        allow, is an error for the platform (``PinError``). There is no fallback to a default branch."""
+        missing = [name for name, value in (
+            ("task_commit", job.task_commit), ("eval_commit", job.eval_commit), ("sandbox_image", job.sandbox_image),
+            ("brain_comm_repo", job.brain_comm_repo), ("brain_comm_commit", job.brain_comm_commit)) if not value]
+        if missing:
+            raise PinError("the challenge is not pinned: no " + ", ".join(missing))
+        for name, value in (("task_commit", job.task_commit), ("eval_commit", job.eval_commit),
+                            ("brain_comm_commit", job.brain_comm_commit)):
+            if not is_commit(value):
+                raise PinError(f"the challenge's {name} is not a full 40-character commit SHA")
+        # Refuse a sandbox image outside the allowlist before any repository or benchmark is downloaded.
+        if re.fullmatch(self.cfg.sandbox.image_pattern, job.sandbox_image) is None:
+            raise PinError("the sandbox image is not allowed by sandbox.image_pattern "
+                           "(ghcr.io/unidroid-ai/sandbox-<engine>@sha256:...)")
+        pairs = []
+        for name, link, commit in (("task_repo", job.task_repo, job.task_commit),
+                                   ("eval_repo", job.eval_repo, job.eval_commit),
+                                   ("brain_comm_repo", job.brain_comm_repo, job.brain_comm_commit)):
+            normalized = normalize_repo_url(link)
+            if normalized is None:
+                raise PinError(f"the challenge's {name} is not https://github.com/<org>/<repo>")
+            if not self.cfg.repos.allows(normalized):
+                raise PinError(f"the challenge's {name} is not in this validator's repos.allowed_orgs")
+            pairs.append((normalized, commit))
+        return pairs[0], pairs[1], pairs[2]
+
     def run(self, job: Job) -> Outcome:
         """Evaluate one job. Returns the outcome to post. Raises ``Deferred`` when nothing should be posted."""
+        try:
+            task_pin, eval_pin, comm_pin = self._pins(job)
+        except PinError as failure:
+            return self._refuse(job, failure)
         view = parse_eval_config(job.eval_config)
         benchmark = next((b for b in job.benchmarks if b.benchmark_id == view.benchmark_env_id), None)
         if benchmark is None:
@@ -188,8 +223,12 @@ class JobRunner:
         self._check_disk()
 
         # What depends on this validator comes first.
-        task, evaluator, comm = self.repos.for_job(self.cfg.pins, job.task_repo, job.eval_repo)
+        task, evaluator, comm = self.repos.for_job(task_pin, eval_pin, comm_pin)
         benchmark_dir = ensure_benchmark(self.api, benchmark, self.cfg.cache_dir)
+        try:
+            self.runtime.ensure_sandbox_image(job.sandbox_image)
+        except PinError as failure:
+            return self._refuse(job, failure)
         try:
             self.runtime.ensure_image(job.brain.image)
         except DockerError as exc:
@@ -205,7 +244,8 @@ class JobRunner:
                                           hf=self.hf)
             evaluation_file = self.runtime.evaluate(EvalInputs(
                 label=label, job_dir=job_dir, submission=prepared.submission, eval_config=job.eval_config, view=view,
-                brain_image=job.brain.image, task=task, evaluator=evaluator, comm=comm, benchmark=benchmark_dir))
+                brain_image=job.brain.image, task=task, evaluator=evaluator, comm=comm, benchmark=benchmark_dir,
+                sandbox_image=job.sandbox_image))
             evaluation = load_evaluation(evaluation_file)
             results, score = build_results(evaluation, prepared.attestation,
                                            evaluator_version=evaluator.name[:12])
@@ -290,8 +330,11 @@ class Validator:
 
     # ---------------------------------------------------------------- startup
 
-    def startup(self) -> None:
-        """Refuse to run on the wrong subnet or without what evaluation needs."""
+    def startup(self, *, clean: bool = False) -> None:
+        """Refuse to run on the wrong subnet or without what evaluation needs.
+
+        ``clean`` removes the containers and job directories a dead validator left. Only ``run`` sets it: a
+        ``check`` made while a validator is running must not destroy that validator's job."""
         try:
             platform = self.api.platform()
         except ApiError as exc:
@@ -314,23 +357,12 @@ class Validator:
         assert self.docker is not None
         try:
             self.docker.info()
-            self._ensure_sandbox_image()
             if shutil.which("git") is None:
                 raise StartupError("git is not installed; pinned repositories are fetched with it")
-            self._clean_leftovers()
+            if clean:
+                self._clean_leftovers()
         except DockerError as exc:
             raise StartupError(str(exc)) from exc
-
-    def _ensure_sandbox_image(self) -> None:
-        """Pull the published sandbox image when it is absent, then require that it carries the pinned digest."""
-        assert self.docker is not None
-        image = self.cfg.sandbox.image
-        digest = image.split("@", 1)[-1]
-        if not self.docker.image_present(image):
-            log.info("pulling sandbox image %s", image)
-            self.docker.pull(image, timeout=self.cfg.sandbox.pull_timeout_s)
-        if not any(str(item).endswith(digest) for item in self.docker.image_repo_digests(image)):
-            raise StartupError(f"the local sandbox image does not carry the pinned digest {digest[:19]}")
 
     def _clean_leftovers(self) -> None:
         """Containers and job directories left by a validator that died mid-job."""
@@ -473,7 +505,7 @@ class Validator:
     # ---------------------------------------------------------------- run
 
     def run(self) -> None:
-        self.startup()
+        self.startup(clean=True)
         thread = threading.Thread(target=self.weights_loop, name="weights", daemon=True)
         if self.chain is not None:
             thread.start()

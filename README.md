@@ -44,37 +44,42 @@ registered validator hotkey.
 
 ```bash
 cp .env.example .env                                   # set UNIDROID_WORK_DIR
-cp config/validator.example.yaml config/validator.yaml # set api.key, wallet (and netuid, sandbox.image)
-docker compose run --rm validator check                # config, platform subnet, Docker, sandbox image
+cp config/validator.example.yaml config/validator.yaml # set api.key, wallet (and netuid)
+docker compose run --rm validator check                # config, platform subnet, Docker, git
 docker compose up -d validator
 ```
 
-`sandbox.image` is a digest of `ghcr.io/unidroid-ai/sandbox-<engine>`, published from the unidroid-sandbox
-repository (`sandbox-isaaclab`, `sandbox-mujoco`, and further versions of each). The validator pulls it. It does
-not build the image.
+There is nothing challenge-specific to configure. Each challenge carries its own pins: the commits of the task
+package, the evaluator and brain-comm, and a digest of `ghcr.io/unidroid-ai/sandbox-<engine>` published from the
+unidroid-sandbox repository (`sandbox-isaaclab`, `sandbox-mujoco`, and further versions of each). The validator
+fetches those commits and pulls that image on demand. It does not build the image, and a new challenge needs no
+change to this file or a restart.
 
 Commands (`unidroid-validator`, or `docker compose run --rm validator …`):
 
 | Command | What it does |
 |---|---|
-| `check` | Validates the config, that the platform serves `chain.netuid`, Docker, the sandbox digest and git. Pulls the sandbox image when it is missing. Changes nothing else. |
+| `check` | Validates the config, that the platform serves `chain.netuid`, Docker and git. Changes nothing else. |
 | `run` | Evaluates jobs and sets weights. |
 | `weights` | Prints the weight vector from the live targets and metagraph. Add `--apply` to set it. |
 
 ## What it trusts and what it does not
 
-* **Repositories.** The platform stores `task_repo` and `eval_repo` as links without a commit, so each job uses the
-  latest commit of the link it names (the commit is logged and recorded as the evaluator version). brain-comm runs at
-  the latest commit of its repository. An operator who wants to freeze a repository can pin it under `pins.repos` in the
-  config. Checkouts are verified before every use and mounted read-only.
+* **Repositories.** The challenge pins `task_commit`, `eval_commit` and `brain_comm_commit` (full SHAs), so every
+  validator runs the same code. There is no "latest" and no per-validator pin. A checkout is verified to be exactly
+  that commit before every use and mounted read-only. `repos.allowed_orgs` (optional) limits which GitHub
+  organisations a challenge may name.
 * **API key and hotkey.** `api.key` in `config/validator.yaml` (keep that file private) authorises reading the queue of
   submissions to evaluate, which carries no secret. It is sent only for that request. Everything that releases a
   secret is signed with the hotkey: fetching one submission (the miner's token and bundle link) and downloading the
   benchmark. A result is not signed as a request; its payload is.
 * **Brain images** must be pinned by digest and match `brain.image_pattern`. A tag never runs.
-* **The sandbox image** must be pinned by digest and match `sandbox.image_pattern`
-  (`ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…`). A tag never runs. The digest selects the engine and the version.
-  Every validator that sets the same digest runs the same sandbox.
+* **The sandbox image** is the challenge's `sandbox_image`. It must match `sandbox.image_pattern`
+  (`ghcr.io/unidroid-ai/sandbox-<engine>@sha256:…`) and the pulled image must carry that digest. A tag never runs. The
+  digest selects the engine and the version, so every validator runs the same sandbox for a challenge.
+* **Missing or disallowed pins.** A job whose challenge lacks a pin, names a malformed commit, or names a repository
+  or image this validator does not allow is posted as `failed` with a reason that names the challenge. The platform
+  also withholds unpinned challenges from the queue, so this is a second line of defence.
 * **The brain container** has no network, a read-only root and a read-only `/submission`, no capabilities, memory and
   process limits, and a per-job `/cache`. It never sees the benchmark, the miner's token or this process's environment.
 * **The sandbox** has no network and no miner code. It installs the pinned task package and brain-comm offline from

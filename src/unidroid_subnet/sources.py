@@ -6,16 +6,15 @@
 """What this validator fetches for itself: the private benchmark, and the pinned repositories.
 
 The benchmark comes through ``GET /v1/benchmarks/{id}/download``, must hash to the job's sha256, and is extracted
-once. ``task_repo`` and ``eval_repo`` arrive as links with no commit, so the commits live in ``pins.repos`` and
-the checkouts are made here, on the host, before a container starts. A failure in either is never the miner's:
-it is ``Deferred``.
+once. The task, evaluator and brain-comm repositories arrive with the commit the challenge pins, and the checkouts
+are made here, on the host, before a container starts. There is no "latest": a checkout is exactly that commit
+or it fails. A failure in either is never the miner's: it is ``Deferred``.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -25,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .api import Api, ApiError, BenchmarkRef
-from .config import Pins, normalize_repo_url
+from .config import is_commit, normalize_repo_url
 from .errors import Deferred
 
 # ---------------------------------------------------------------- the benchmark
@@ -156,6 +155,8 @@ class RepoCache:
         normalized = normalize_repo_url(url)
         if normalized is None:
             raise Deferred("repository link is not https://github.com/<org>/<repo>")
+        if not is_commit(commit):  # also keeps the commit from being a path
+            raise Deferred(f"{normalized}: the pin is not a full commit SHA")
         slug = normalized.removeprefix("https://github.com/").replace("/", "__")
         final = self.root / slug / commit
         if self._intact(final, commit):
@@ -181,31 +182,7 @@ class RepoCache:
                 path.chmod(0o755 if executable else 0o644)
         return final
 
-    def latest_commit(self, normalized: str) -> str:
-        """The commit at the head of the repository's default branch."""
-        out = self._git(["ls-remote", normalized + ".git", "HEAD"])
-        commit = out.split()[0] if out else ""
-        if not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise Deferred(f"{normalized}: cannot read the latest commit")
-        return commit
-
-    def resolve(self, pins: Pins, url: str) -> tuple[str, str]:
-        """(normalized URL, commit): the operator's pin when there is one, else the latest commit of the link."""
-        pinned = pins.commit_for(url)
-        if pinned is not None:
-            return pinned
-        normalized = normalize_repo_url(url)
-        if normalized is None:
-            raise Deferred(f"repository link {url!r} is not https://github.com/<org>/<repo>")
-        return normalized, self.latest_commit(normalized)
-
-    def for_job(self, pins: Pins, task_repo: str, eval_repo: str) -> tuple[Path, Path, Path]:
-        """(task package, isaac-eval, brain-comm). The repositories come from the challenge; each runs at the latest
-        commit of its link unless ``pins`` freezes it."""
-        task = self.checkout(*self.resolve(pins, task_repo))
-        evaluator = self.checkout(*self.resolve(pins, eval_repo))
-        if pins.brain_comm_commit:
-            comm = self.checkout(pins.brain_comm_repo, pins.brain_comm_commit)
-        else:
-            comm = self.checkout(*self.resolve(pins, pins.brain_comm_repo))
-        return task, evaluator, comm
+    def for_job(self, task: tuple[str, str], evaluator: tuple[str, str], comm: tuple[str, str],
+                ) -> tuple[Path, Path, Path]:
+        """(task package, isaac-eval, brain-comm), each a ``(repository link, commit)`` pair the challenge pins."""
+        return self.checkout(*task), self.checkout(*evaluator), self.checkout(*comm)
