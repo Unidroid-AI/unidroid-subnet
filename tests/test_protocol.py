@@ -106,9 +106,9 @@ def test_ss58_git_blob_and_signature_vectors():
 
 
 def test_bundle_entry_and_eval_config_parity_vectors():
-    from unidroid_subnet.archive import entry_problem
     from unidroid_subnet.errors import Deferred
     from unidroid_subnet.models import parse_eval_config
+    from unidroid_subnet.storage.archive import entry_problem
 
     for valid_path in VECTORS["bundle_entry_cases"]["valid"]:
         assert entry_problem(valid_path) is None, valid_path

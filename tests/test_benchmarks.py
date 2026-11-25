@@ -10,10 +10,10 @@ import zipfile
 import pytest
 from helpers import FakeApi, sha256
 
-from unidroid_subnet import caches as benchmarks
-from unidroid_subnet.api import ApiError, BenchmarkRef
-from unidroid_subnet.caches import bundle_root, ensure_benchmark, evict_inactive_private
+from unidroid_subnet.clients.api import ApiError, BenchmarkRef
 from unidroid_subnet.errors import Deferred
+from unidroid_subnet.storage import caches as benchmarks
+from unidroid_subnet.storage.caches import bundle_root, ensure_benchmark, evict_inactive_private
 
 URL = "https://files.example/bench.zip"
 

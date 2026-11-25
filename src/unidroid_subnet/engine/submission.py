@@ -15,9 +15,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import protocol
-from .api import Api, ApiError
-from .archive import (  # noqa: F401 - re-exported for callers/tests
+from unidroid_subnet import protocol
+from unidroid_subnet.clients.api import Api, ApiError
+from unidroid_subnet.clients.hf import (  # noqa: F401 - re-exported for callers/tests
+    MAX_FILES,
+    HfClient,
+    RepoFile,
+    Snapshot,
+    classify,
+    download,
+    precheck,
+    resolve,
+    valid_sha,
+)
+from unidroid_subnet.errors import Deferred, Failed, Unavailable
+from unidroid_subnet.models import Job
+from unidroid_subnet.storage.archive import (  # noqa: F401 - re-exported for callers/tests
     AGENT_YAML,
     BUNDLE_MAX_BYTES,
     BUNDLE_MAX_FILE_BYTES,
@@ -36,20 +49,7 @@ from .archive import (  # noqa: F401 - re-exported for callers/tests
     sha256_file,
     weights_key_problem,
 )
-from .errors import Deferred, Failed, Unavailable
-from .hf import (  # noqa: F401 - re-exported for callers/tests
-    MAX_FILES,
-    HfClient,
-    RepoFile,
-    Snapshot,
-    classify,
-    download,
-    precheck,
-    resolve,
-    valid_sha,
-)
-from .models import Job
-from .yaml_min import load_yaml
+from unidroid_subnet.yaml_min import load_yaml
 
 log = logging.getLogger(__name__)
 

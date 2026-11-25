@@ -174,7 +174,7 @@ class FakeHf:
         extra_files: dict[str, bytes] | None = None,
         snapshot=None,
     ):
-        from unidroid_subnet import hf as real
+        from unidroid_subnet.clients import hf as real
 
         self.real = real
         self.sub = sub
@@ -236,7 +236,7 @@ class FakeApi:
         self.benchmark_calls: list[str] = []
 
     def download_to(self, url, target, *, max_bytes, expected_bytes=0, refresh=None):
-        from unidroid_subnet.api import ApiError
+        from unidroid_subnet.clients.api import ApiError
 
         base = url.split("?")[0]
         data = self.downloads.get(url) if url in self.downloads else self.downloads.get(base)
@@ -282,7 +282,7 @@ class FakeApi:
         return out
 
     def fetch(self, submission_id):
-        from unidroid_subnet.api import ApiError
+        from unidroid_subnet.clients.api import ApiError
 
         self.fetch_calls.append(submission_id)
         if self.fetch_error is not None:
@@ -340,7 +340,7 @@ class FakeClock:
 
 class FakeDocker:
     def __init__(self, work_hash: str | None = None):
-        from unidroid_subnet.runtime import Result
+        from unidroid_subnet.engine.runtime import Result
 
         self.Result = Result
         self.calls: list[list[str]] = []

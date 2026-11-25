@@ -16,9 +16,9 @@ from typing import Any
 
 import yaml
 
-from . import protocol
-from .config import normalize_repo_url
-from .errors import Deferred, Failed
+from unidroid_subnet import protocol
+from unidroid_subnet.config import normalize_repo_url
+from unidroid_subnet.errors import Deferred, Failed
 
 PHASES = ("public", "private")
 

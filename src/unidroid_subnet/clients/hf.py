@@ -13,9 +13,9 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import protocol
-from .archive import fail
-from .errors import Failed, JobFailure, TransientFetch, Unavailable
+from unidroid_subnet import protocol
+from unidroid_subnet.errors import Failed, JobFailure, TransientFetch, Unavailable
+from unidroid_subnet.storage.archive import fail
 
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
 MAX_FILES = 20_000  # the backend's limit for one submission

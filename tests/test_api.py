@@ -12,7 +12,7 @@ import pytest
 from helpers import FakeSigner
 
 from unidroid_subnet import protocol
-from unidroid_subnet.api import Api, ApiError, sign_result
+from unidroid_subnet.clients.api import Api, ApiError, sign_result
 
 
 def make_api(handler, api_key="the-key"):
@@ -218,7 +218,7 @@ def test_sign_result_signs_the_canonical_payload():
 
 
 def test_parallel_range_download_and_presigned_url_refresh(tmp_path, monkeypatch):
-    from unidroid_subnet import api as api_mod
+    from unidroid_subnet.clients import api as api_mod
 
     monkeypatch.setattr(api_mod, "RANGE_MIN_BYTES", 1024)
     monkeypatch.setattr(api_mod, "RANGE_CHUNK_BYTES", 1000)

@@ -14,10 +14,9 @@ import signal
 import sys
 from pathlib import Path
 
-from . import __version__
-from .api import Api, ApiError
-from .caches import RepoCache
-from .chain import (
+from unidroid_subnet import __version__
+from unidroid_subnet.clients.api import Api, ApiError
+from unidroid_subnet.clients.chain import (
     BittensorChain,
     ChainError,
     HotkeySigner,
@@ -27,9 +26,10 @@ from .chain import (
     describe,
     parse_targets,
 )
-from .config import Config, ConfigError, load_config
-from .runtime import BrainRuntime, Docker, PathMap
-from .validator import JobRunner, Outbox, StartupError, Validator, work_dirs
+from unidroid_subnet.config import Config, ConfigError, load_config
+from unidroid_subnet.engine.runtime import BrainRuntime, Docker, PathMap
+from unidroid_subnet.engine.validator import JobRunner, Outbox, StartupError, Validator, work_dirs
+from unidroid_subnet.storage.caches import RepoCache
 
 DEFAULT_CONFIG = "config/validator.yaml"
 CONFIG_ENV = "UNIDROID_VALIDATOR_CONFIG"

@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from unidroid_subnet import validator as results
+from unidroid_subnet.engine import validator as results
 from unidroid_subnet.errors import Failed
 
 ATTEST = {"commit_sha": "a" * 40, "manifest_hash": "b" * 64}

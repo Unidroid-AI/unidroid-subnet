@@ -12,8 +12,8 @@ import yaml
 from helpers import FakeApi, make_config
 
 from unidroid_subnet import __main__ as cli
-from unidroid_subnet.chain import ChainError
-from unidroid_subnet.validator import StartupError
+from unidroid_subnet.clients.chain import ChainError
+from unidroid_subnet.engine.validator import StartupError
 
 
 class FakeChain:

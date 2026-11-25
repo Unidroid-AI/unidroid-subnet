@@ -13,9 +13,8 @@ from pathlib import Path
 import pytest
 from helpers import EVAL_YAML, IMAGE, SANDBOX_IMAGE, FakeClock, FakeDocker, make_config, mount_source
 
-from unidroid_subnet import runtime
-from unidroid_subnet.errors import Deferred, Failed, PinError
-from unidroid_subnet.runtime import (
+from unidroid_subnet.engine import runtime
+from unidroid_subnet.engine.runtime import (
     BrainRuntime,
     DockerError,
     DockerTimeout,
@@ -24,6 +23,7 @@ from unidroid_subnet.runtime import (
     Result,
     parse_eval_config,
 )
+from unidroid_subnet.errors import Deferred, Failed, PinError
 
 # ------------------------------------------------------------------ eval config
 

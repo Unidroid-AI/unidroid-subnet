@@ -6,10 +6,10 @@
 import pytest
 from helpers import COMMIT, FakeApi, FakeHf, Submission, make_job, sha256, zip_bytes
 
-from unidroid_subnet import submission as real_hf
-from unidroid_subnet.api import parse_job
+from unidroid_subnet.clients.api import parse_job
+from unidroid_subnet.engine import submission as real_hf
+from unidroid_subnet.engine.submission import prepare_submission
 from unidroid_subnet.errors import Deferred, Failed, TransientFetch, Unavailable
-from unidroid_subnet.submission import prepare_submission
 
 BUNDLE_URL = "https://files.example/bundle.zip?X-Sig=SECRET"
 

@@ -8,7 +8,7 @@ import zipfile
 import pytest
 from helpers import VECTORS, Submission, agent_yaml, sha256, weights_digest, zip_bytes
 
-from unidroid_subnet import submission as bundle
+from unidroid_subnet.engine import submission as bundle
 from unidroid_subnet.errors import Failed
 
 GOOD = {

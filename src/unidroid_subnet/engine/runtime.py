@@ -19,9 +19,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import Config
-from .errors import Deferred, Failed, PinError, sanitize
-from .models import (  # noqa: F401 - re-exported for callers/tests
+from unidroid_subnet.config import Config
+from unidroid_subnet.errors import Deferred, Failed, PinError, sanitize
+from unidroid_subnet.models import (  # noqa: F401 - re-exported for callers/tests
     DEFAULT_CONNECT_WAIT_S,
     MAX_CONNECT_WAIT_S,
     EvalView,

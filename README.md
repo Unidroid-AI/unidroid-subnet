@@ -64,20 +64,24 @@ Commands (`unidroid-validator`, or `docker compose run --rm validator …`):
 
 ```
 src/unidroid_subnet/
+  __main__.py     CLI: check / run / weights
   protocol.py     canonical JSON, SS58, sr25519 verification, manifest/weights hashes, payloads (PROTOCOL.md)
   errors.py       Failed, Unavailable, Deferred, PinError, TransientFetch, secret/path sanitizer
   config.py       strict validator YAML parser
-  yaml_min.py     minimal agent.yaml parser, identical to brain-comm
   models.py       Job, EvalView, Outcome, engine-agnostic build_results, environment_attestation
-  archive.py      single-pass safe ZIP inspection and extraction for miner bundles and benchmarks
-  api.py          HTTP client, hotkey request signing, parallel HTTP Range downloads with URL refresh
-  hf.py           injectable HfClient with manifest_hash precheck and isolated per-job download cache
-  caches.py       private-evicting BenchmarkCache and shallow commit-pinned RepoCache with LRU pruning
-  submission.py   miner signature verification, agent.yaml + weights verification, 11-key attestation
-  runtime.py      Docker CLI wrapper and isolated two-container BrainRuntime
-  outbox.py       durable Outbox with stale-pin/config eviction and bounded backoff entries
-  validator.py    JobRunner and Validator polling/posting/weights loops
-  chain.py        Bittensor wallet hotkey signer, metagraph, and weight-setting client
+  yaml_min.py     minimal agent.yaml parser, identical to brain-comm
+  clients/        talks to the outside world
+    api.py          HTTP client, hotkey request signing, parallel HTTP Range downloads with URL refresh
+    hf.py           injectable HfClient with manifest_hash precheck and isolated per-job download cache
+    chain.py        Bittensor wallet hotkey signer, metagraph, and weight-setting client
+  storage/        local files and durable state
+    archive.py      single-pass safe ZIP inspection and extraction for miner bundles and benchmarks
+    caches.py       private-evicting BenchmarkCache and shallow commit-pinned RepoCache with LRU pruning
+    outbox.py       durable Outbox with stale-pin/config eviction and bounded backoff entries
+  engine/         the evaluation pipeline
+    submission.py   miner signature verification, agent.yaml + weights verification, 11-key attestation
+    runtime.py      Docker CLI wrapper and isolated two-container BrainRuntime
+    validator.py    JobRunner and Validator polling/posting/weights loops
 docker/           the validator image
 config/           example configs
 tests/            shared protocol_vectors.json and unit/integration test suite

@@ -21,12 +21,12 @@ from helpers import (
     mount_source,
 )
 
-from unidroid_subnet import submission as real_hf
-from unidroid_subnet import validator as evaluator_module
-from unidroid_subnet.api import parse_job
+from unidroid_subnet.clients.api import parse_job
+from unidroid_subnet.engine import submission as real_hf
+from unidroid_subnet.engine import validator as evaluator_module
+from unidroid_subnet.engine.runtime import BrainRuntime, PathMap, Result
+from unidroid_subnet.engine.validator import JobRunner, Outcome, results_digest
 from unidroid_subnet.errors import Deferred, Failed
-from unidroid_subnet.runtime import BrainRuntime, PathMap, Result
-from unidroid_subnet.validator import JobRunner, Outcome, results_digest
 
 BUNDLE_URL = "https://files.example/bundle.zip?X-Sig=SECRET"
 
@@ -123,7 +123,7 @@ def test_the_fetch_comes_after_the_cheap_checks(rig):
 
 @pytest.mark.parametrize("status, wait", [(404, 300), (409, 300), (429, 600)])
 def test_a_refused_fetch_defers_the_job_with_the_right_wait(rig, status, wait):
-    from unidroid_subnet.api import ApiError
+    from unidroid_subnet.clients.api import ApiError
 
     rig.api.fetch_error = ApiError(status, "no")
     with pytest.raises(Deferred) as exc:

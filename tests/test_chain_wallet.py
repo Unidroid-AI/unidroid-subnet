@@ -12,7 +12,7 @@ from typing import ClassVar
 
 import pytest
 
-from unidroid_subnet.chain import BittensorChain, ChainError, HotkeySigner, WalletError
+from unidroid_subnet.clients.chain import BittensorChain, ChainError, HotkeySigner, WalletError
 
 
 class FakeKeypair:

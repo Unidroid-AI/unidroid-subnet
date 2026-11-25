@@ -18,14 +18,22 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import models as _models
-from . import protocol
-from .api import Api, ApiError, Signer, sign_result
-from .caches import RepoCache, ensure_benchmark, evict_inactive_private
-from .chain import Chain, ChainError, TargetsError, compute_weights, describe, parse_targets
-from .config import Config, is_commit, normalize_repo_url
-from .errors import Deferred, JobFailure, PinError, TransientFetch, Unavailable, sanitize
-from .models import (  # noqa: F401 - re-exported for callers/tests
+from unidroid_subnet import models as _models
+from unidroid_subnet import protocol
+from unidroid_subnet.clients.api import Api, ApiError, Signer, sign_result
+from unidroid_subnet.clients.chain import (
+    Chain,
+    ChainError,
+    TargetsError,
+    compute_weights,
+    describe,
+    parse_targets,
+)
+from unidroid_subnet.config import Config, is_commit, normalize_repo_url
+from unidroid_subnet.engine.runtime import BrainRuntime, Docker, DockerError, EvalInputs
+from unidroid_subnet.engine.submission import prepare_submission
+from unidroid_subnet.errors import Deferred, JobFailure, PinError, TransientFetch, Unavailable, sanitize
+from unidroid_subnet.models import (  # noqa: F401 - re-exported for callers/tests
     MAX_RESULT_BYTES,
     Job,
     Outcome,
@@ -38,9 +46,8 @@ from .models import (  # noqa: F401 - re-exported for callers/tests
     score_of,
     with_grant,
 )
-from .outbox import BACKOFF_STEPS_S, BackoffEntry, Outbox
-from .runtime import BrainRuntime, Docker, DockerError, EvalInputs
-from .submission import prepare_submission
+from unidroid_subnet.storage.caches import RepoCache, ensure_benchmark, evict_inactive_private
+from unidroid_subnet.storage.outbox import BACKOFF_STEPS_S, BackoffEntry, Outbox
 
 log = logging.getLogger(__name__)
 

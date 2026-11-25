@@ -20,7 +20,7 @@ import zipfile
 from fnmatch import fnmatch
 from pathlib import Path
 
-from .errors import Deferred, Failed
+from unidroid_subnet.errors import Deferred, Failed
 
 AGENT_YAML = "agent.yaml"
 WEIGHTS_DIR = "weights"

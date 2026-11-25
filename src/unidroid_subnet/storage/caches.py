@@ -18,11 +18,11 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
-from .api import Api, ApiError
-from .archive import extract_benchmark_zip
-from .config import is_commit, normalize_repo_url
-from .errors import Deferred
-from .models import BenchmarkRef
+from unidroid_subnet.clients.api import Api, ApiError
+from unidroid_subnet.config import is_commit, normalize_repo_url
+from unidroid_subnet.errors import Deferred
+from unidroid_subnet.models import BenchmarkRef
+from unidroid_subnet.storage.archive import extract_benchmark_zip
 
 log = logging.getLogger(__name__)
 

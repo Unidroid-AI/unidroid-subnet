@@ -21,9 +21,8 @@ from urllib.parse import quote, unquote, urlencode
 
 import httpx
 
-from . import __version__, protocol
-from .archive import sha256_file
-from .models import (  # noqa: F401 - re-exported for callers importing job types from api
+from unidroid_subnet import __version__, protocol
+from unidroid_subnet.models import (  # noqa: F401 - re-exported for callers importing job types from api
     PHASES,
     BenchmarkRef,
     BrainRef,
@@ -33,6 +32,7 @@ from .models import (  # noqa: F401 - re-exported for callers importing job type
     parse_job,
     with_grant,
 )
+from unidroid_subnet.storage.archive import sha256_file
 
 RANGE_MIN_BYTES = 32 * 1024 * 1024
 RANGE_CHUNK_BYTES = 16 * 1024 * 1024

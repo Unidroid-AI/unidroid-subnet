@@ -12,8 +12,8 @@ import subprocess
 import pytest
 from helpers import HEX_A
 
-from unidroid_subnet.caches import RepoCache
 from unidroid_subnet.errors import Deferred
+from unidroid_subnet.storage.caches import RepoCache
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 

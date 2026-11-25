@@ -6,7 +6,7 @@
 import pytest
 from helpers import IMAGE, make_job
 
-from unidroid_subnet.api import parse_job
+from unidroid_subnet.clients.api import parse_job
 from unidroid_subnet.errors import Deferred
 
 

@@ -13,7 +13,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from .models import Job, Outcome, environment_attestation
+from unidroid_subnet.models import Job, Outcome, environment_attestation
 
 log = logging.getLogger(__name__)
 

@@ -7,8 +7,8 @@ import math
 
 import pytest
 
-from unidroid_subnet import chain as weights
-from unidroid_subnet.chain import TargetsError, compute_weights, parse_targets
+from unidroid_subnet.clients import chain as weights
+from unidroid_subnet.clients.chain import TargetsError, compute_weights, parse_targets
 
 UIDS = {"L1": 1, "L2": 2, "P1": 3, "P2": 4, "P3": 5}
 

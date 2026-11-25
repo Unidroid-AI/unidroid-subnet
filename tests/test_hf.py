@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from unidroid_subnet import hf
+from unidroid_subnet.clients import hf
+from unidroid_subnet.clients.hf import RepoFile, Snapshot
 from unidroid_subnet.errors import Failed, TransientFetch, Unavailable
-from unidroid_subnet.hf import RepoFile, Snapshot
 
 SHA = "a" * 40
 

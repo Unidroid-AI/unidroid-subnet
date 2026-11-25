@@ -10,12 +10,19 @@ import threading
 import pytest
 from helpers import FakeApi, FakeDocker, FakeSigner, Submission, make_config, make_job
 
-from unidroid_subnet import validator as validator_module
-from unidroid_subnet.api import ApiError
-from unidroid_subnet.chain import ChainError
+from unidroid_subnet.clients.api import ApiError
+from unidroid_subnet.clients.chain import ChainError
+from unidroid_subnet.engine import validator as validator_module
+from unidroid_subnet.engine.runtime import DockerError
+from unidroid_subnet.engine.validator import (
+    BACKOFF_STEPS_S,
+    Outbox,
+    Outcome,
+    StartupError,
+    Validator,
+    work_dirs,
+)
 from unidroid_subnet.errors import Deferred, TransientFetch
-from unidroid_subnet.runtime import DockerError
-from unidroid_subnet.validator import BACKOFF_STEPS_S, Outbox, Outcome, StartupError, Validator, work_dirs
 
 SCORED = Outcome(7, "pi05-tabletop-s1", "private", "scored", 0.5, {"schema_version": 1, "score": 0.5, "metrics": {}},
                  "ab" * 32)
