@@ -22,6 +22,7 @@ from unidroid_subnet import models as _models
 from unidroid_subnet import protocol
 from unidroid_subnet.clients.api import Api, ApiError, Signer, sign_result
 from unidroid_subnet.clients.chain import (
+    BURN_UID,
     Chain,
     ChainError,
     TargetsError,
@@ -476,9 +477,28 @@ class Validator:
             raise ChainError(f"cannot read weight targets: {exc}") from exc
         except TargetsError as exc:
             raise ChainError(f"weight targets are malformed: {exc}") from exc
-        vector = compute_weights(targets, self.chain.hotkey_uids())
+        uids = self.chain.hotkey_uids()
+        log.info("weight targets: leader_share=%.4f, %d leader(s), reward challenge=%s, %d podium entr%s; "
+                 "metagraph has %d neuron(s)", targets.leader_share, len(targets.leaders),
+                 targets.reward_challenge_id or "none", len(targets.podium),
+                 "y" if len(targets.podium) == 1 else "ies", len(uids))
+        for leader in targets.leaders:
+            uid = uids.get(leader.hotkey)
+            log.info("  leader of %s: %s -> %s", leader.challenge_id or "?", leader.hotkey,
+                     f"uid {uid}" if uid is not None else "NOT in metagraph (share burns)")
+        for place in targets.podium:
+            uid = uids.get(place.hotkey)
+            where = f"uid {uid}" if uid is not None else "NOT in metagraph"
+            note = "" if place.published else " (unpublished: share burns)"
+            log.info("  podium #%d: %s share=%.4f -> %s%s", place.place, place.hotkey, place.share, where, note)
+        vector = compute_weights(targets, uids)
+        if set(vector) <= {BURN_UID}:
+            log.warning("nothing to reward (no leader or published podium hotkey is in the metagraph): "
+                        "100%% of the weight goes to burn uid %d", BURN_UID)
         log.info("setting weights: %s", describe(vector))
+        started = time.monotonic()
         self.chain.set_weights(vector)
+        log.info("weights set OK: %d uid(s) in %.1fs", len(vector), time.monotonic() - started)
         return vector
 
     def weights_loop(self) -> None:
@@ -487,8 +507,10 @@ class Validator:
             try:
                 self.weights_once()
             except Exception as exc:
-                log.error("setting weights failed: %s", exc)
                 delay = min(delay, WEIGHTS_RETRY_S)
+                log.error("setting weights FAILED: %s (retrying in %.0fs)", exc, delay)
+            else:
+                log.info("next weight update in %.0fs", delay)
             self.stop.wait(delay)
 
     def run(self) -> None:

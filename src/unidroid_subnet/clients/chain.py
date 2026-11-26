@@ -96,10 +96,17 @@ class BittensorChain:
         if not weights:
             raise ChainError("no weights to set")
         try:
-            self._bt.set_weights(self.netuid, {int(uid): float(w) for uid, w in weights.items()},
-                                 wallet=self.wallet, network=self.network)
+            response = self._bt.set_weights(self.netuid, {int(uid): float(w) for uid, w in weights.items()},
+                                            wallet=self.wallet, network=self.network)
         except Exception as exc:
             raise ChainError(f"set_weights failed: {type(exc).__name__}: {exc}") from exc
+        # Some SDK versions report a refusal through the return value instead of raising.
+        success = getattr(response, "success", None)
+        if success is None and isinstance(response, tuple) and response and isinstance(response[0], bool):
+            success = response[0]
+        if success is False:
+            message = getattr(response, "message", None) or (response[1] if isinstance(response, tuple) and len(response) > 1 else response)
+            raise ChainError(f"set_weights was refused: {message}")
 
 
 # ---------------------------------------------------------------- the weight vector
