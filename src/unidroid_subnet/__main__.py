@@ -9,10 +9,8 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import signal
 import sys
-from pathlib import Path
 
 from unidroid_subnet import __version__
 from unidroid_subnet.clients.api import Api, ApiError
@@ -30,9 +28,6 @@ from unidroid_subnet.config import Config, ConfigError, load_config
 from unidroid_subnet.engine.runtime import BrainRuntime, Docker, PathMap
 from unidroid_subnet.engine.validator import JobRunner, Outbox, StartupError, Validator, work_dirs
 from unidroid_subnet.storage.caches import RepoCache
-
-DEFAULT_CONFIG = "config/validator.yaml"
-CONFIG_ENV = "UNIDROID_VALIDATOR_CONFIG"
 
 
 def setup_logging(level: str) -> None:
@@ -104,7 +99,6 @@ def cmd_weights(cfg: Config, apply: bool) -> int:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="unidroid-validator", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("--config", default=os.environ.get(CONFIG_ENV, DEFAULT_CONFIG), type=Path)
     parser.add_argument("--log-level", default="info", choices=("debug", "info", "warning", "error"))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("run", help="evaluate jobs and set weights")
@@ -114,7 +108,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     setup_logging(args.log_level)
     try:
-        cfg = load_config(args.config)
+        cfg = load_config()
         if args.command == "run":
             code = cmd_run(cfg)
         elif args.command == "check":

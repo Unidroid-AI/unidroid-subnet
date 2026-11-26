@@ -11,8 +11,7 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Local deployment: configs with real pins and wallets, work directories, logs.
-/config/validator.yaml
+# Local deployment: real settings and wallets, work directories, logs.
 /workspace/
 /logs/
 *.log

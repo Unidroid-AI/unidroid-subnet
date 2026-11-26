@@ -6,7 +6,6 @@
 from pathlib import Path
 
 import pytest
-import yaml
 
 from unidroid_subnet import config
 from unidroid_subnet.config import ConfigError, load_config, normalize_repo_url, parse_config
@@ -34,6 +33,44 @@ def test_a_minimal_config_gets_safe_defaults():
     assert cfg.pins.eval_timeout_s == 7200 and cfg.runtime.min_free_gb == 200
     assert cfg.cache_dir == Path("/var/lib/unidroid/cache") and cfg.jobs_dir == Path("/var/lib/unidroid/jobs")
 
+
+def test_env_alone_configures_the_validator():
+    env = {"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_API_KEY": " k ", "UNIDROID_WALLET_NAME": "val",
+           "UNIDROID_MODE": "weights", "UNIDROID_RUNTIME_GPUS": '"device=0,1"', "UNIDROID_WORK_DIR": "/mnt/disk/v",
+           "UNIDROID_RUNTIME_MIN_FREE_GB": "50.5", "UNIDROID_BRAIN_REPLICAS": "2", "UNIDROID_SANDBOX_NETWORK": "r",
+           "UNIDROID_REPOS_ALLOWED_ORGS": "Unidroid-AI, other", "UNIDROID_WALLET_HOTKEY": "  "}
+    cfg = load_config(env)
+    assert cfg.netuid == 49 and cfg.api_key == "k" and cfg.wallet_name == "val" and cfg.mode == "weights"
+    assert cfg.wallet_hotkey == "default"  # blank means unset
+    assert cfg.runtime.gpus == '"device=0,1"' and cfg.runtime.min_free_gb == 50.5 and cfg.brain.replicas == 2
+    assert cfg.runtime.work_dir == Path("/mnt/disk/v") and cfg.cache_dir == Path("/mnt/disk/v/cache")
+    assert cfg.sandbox.network == "r" and cfg.repos.allowed_orgs == ("other", "unidroid-ai")
+
+
+def test_load_config_reads_the_process_environment_and_defaults_the_work_dir(monkeypatch):
+    monkeypatch.setenv("UNIDROID_CHAIN_NETUID", "49")
+    cfg = load_config()
+    assert cfg.netuid == 49 and cfg.runtime.work_dir == Path("/var/lib/unidroid-validator")
+
+
+def test_the_subnet_is_required():
+    with pytest.raises(ConfigError, match="chain.netuid is required"):
+        load_config({})
+
+
+@pytest.mark.parametrize("name, message", [("UNIDROID_CHAIN_NETUID", "whole number"),
+                                           ("UNIDROID_RUNTIME_MIN_FREE_GB", "number"),
+                                           ("UNIDROID_BRAIN_REPLICAS", "whole number")])
+def test_a_bad_number_names_the_variable(name, message):
+    with pytest.raises(ConfigError, match=f"{name} must be a {message}"):
+        load_config({"UNIDROID_CHAIN_NETUID": "49", name: "forty"})
+
+
+def test_a_value_the_parser_refuses_is_still_an_error():
+    with pytest.raises(ConfigError, match="mode must be one of"):
+        load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_MODE": "both"})
+    with pytest.raises(ConfigError, match="at least"):
+        load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_POLLING_INTERVAL_S": "1"})
 
 def test_the_default_image_pattern_requires_a_digest():
     import re
@@ -152,38 +189,32 @@ def test_host_work_dir_and_overrides():
     assert cfg.brain.replicas == 2 and cfg.sandbox.network == "unidroid-restricted"
 
 
-def test_load_config_reads_a_file(tmp_path):
-    path = tmp_path / "v.yaml"
-    path.write_text(yaml.safe_dump(minimal()))
-    assert load_config(path).netuid == 49
-    with pytest.raises(ConfigError, match="cannot read"):
-        load_config(tmp_path / "missing.yaml")
-    path.write_text("a: [unclosed")
-    with pytest.raises(ConfigError, match="not valid YAML"):
-        load_config(path)
-    path.write_text("- a list\n")
-    with pytest.raises(ConfigError, match="mapping"):
-        load_config(path)
+ENV_EXAMPLE = Path(__file__).resolve().parents[1] / ".env.example"
 
 
-CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+def _example_env():
+    """The variables .env.example sets, as Compose reads them (inline comments after a space are dropped)."""
+    env = {}
+    for line in ENV_EXAMPLE.read_text().splitlines():
+        line = line.split(" #", 1)[0].strip()
+        if line and not line.startswith("#"):
+            name, _, value = line.partition("=")
+            env[name] = value
+    return env
 
 
-def test_the_shipped_example_config_parses_and_keeps_the_safe_defaults():
-    cfg = load_config(CONFIG_DIR / "validator.example.yaml")
+def test_the_shipped_env_example_loads_and_keeps_the_safe_defaults():
+    cfg = load_config(_example_env())
     assert cfg.mode == "full" and cfg.sandbox.network == "none" and not cfg.repos.allowed_orgs
     assert cfg.brain.image_pattern == config.DEFAULT_IMAGE_PATTERN
-    assert cfg.runtime.host_work_dir is None
+    assert cfg.runtime.host_work_dir is None and cfg.runtime.work_dir == Path("/var/lib/unidroid-validator")
 
 
-def test_every_default_in_the_example_matches_the_code():
-    """The example says "values shown are the defaults": they must be."""
-    shown = load_config(CONFIG_DIR / "validator.example.yaml")
-    bare = parse_config(minimal())
-    for section in ("brain", "sandbox"):
-        assert getattr(shown, section) == getattr(bare, section), section
-    assert (shown.api_timeout_s, shown.poll_interval_s, shown.jobs_limit, shown.weights_interval_s) == (
-        bare.api_timeout_s, bare.poll_interval_s, bare.jobs_limit, bare.weights_interval_s)
-    for field in ("gpus", "max_weights_gb", "min_free_gb", "fetch_attempts"):
-        assert getattr(shown.runtime, field) == getattr(bare.runtime, field), field
-    assert shown.pins.eval_timeout_s == bare.pins.eval_timeout_s and shown.network == bare.network
+def test_every_variable_in_the_env_example_is_a_known_setting():
+    known = {f"UNIDROID_{s}_{k}".upper() for s, keys in config._ENV_SETTINGS.items() for k in keys}
+    known |= {"UNIDROID_WORK_DIR", "UNIDROID_MODE", "UNIDROID_REPOS_ALLOWED_ORGS"}
+    text = ENV_EXAMPLE.read_text()
+    for line in text.splitlines():
+        name = line.lstrip("# ").partition("=")[0]
+        if name.startswith("UNIDROID_") and "=" in line:
+            assert name in known, name

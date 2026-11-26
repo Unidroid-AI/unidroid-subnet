@@ -1,15 +1,15 @@
 # Unidroid validator.
 #
-#   1. Copy .env.example to .env and set UNIDROID_WORK_DIR.
-#   2. Copy config/validator.example.yaml to config/validator.yaml and edit it (API key and wallet).
+#   1. Copy .env.example to .env and edit it: work directory, API key, wallet, subnet. This is the only
+#      configuration file.
 #      Each challenge carries its own commits and sandbox image digest (published by unidroid-sandbox).
-#   3. Check the setup, then run:
+#   2. Check the setup, then run:
 #        docker compose run --rm validator check
 #        docker compose up -d validator
 #
 # Work directory: UNIDROID_WORK_DIR is mounted at the SAME path inside the container, so a path the validator
-# gives to Docker is also the host's path. In the config set `runtime.work_dir` to that path and leave
-# `runtime.host_work_dir` out.
+# gives to Docker is also the host's path. `env_file` passes .env into the container and the validator uses
+# UNIDROID_WORK_DIR as its work directory, so the path is set once. Leave UNIDROID_RUNTIME_HOST_WORK_DIR unset.
 
 services:
   validator:
@@ -17,12 +17,12 @@ services:
       context: .
       dockerfile: docker/Dockerfile.validator
     image: unidroid-validator:latest
+    env_file: .env
     volumes:
       # Control of the host's Docker.
       - /var/run/docker.sock:/var/run/docker.sock
       # Only the wallets folder, read-only; the hotkey signs, the coldkey is never needed.
       - ${BITTENSOR_WALLET_PATH:-~/.bittensor}/wallets:/root/.bittensor/wallets:ro
-      - ./config:/app/config:ro
       - ${UNIDROID_WORK_DIR:?set UNIDROID_WORK_DIR in .env}:${UNIDROID_WORK_DIR}
     restart: unless-stopped
     stop_grace_period: 120s  # lets a running job's containers be removed on SIGTERM
@@ -31,4 +31,3 @@ services:
       options:
         max-size: "100m"
         max-file: "3"
-

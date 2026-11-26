@@ -3,22 +3,25 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Validator configuration: one YAML file, strictly parsed.
+"""Validator configuration: the UNIDROID_* environment variables, which Compose fills from ``.env``.
 
-Unknown keys are errors, so a typo cannot silently turn off a safeguard. The file holds no secrets: the
-wallet is read from ``~/.bittensor/wallets`` and a miner's Hugging Face token arrives with each job.
+``parse_config`` rejects unknown keys in the nested form, so a typo cannot silently turn off a safeguard.
+The wallet is read from ``~/.bittensor/wallets`` and a miner's Hugging Face token arrives with each job.
 """
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 MODES = ("full", "weights")
+WORK_DIR_ENV = "UNIDROID_WORK_DIR"
+DEFAULT_WORK_DIR = "/var/lib/unidroid-validator"
+
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _GITHUB = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 DEFAULT_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/brain@sha256:[0-9a-f]{64}$"
@@ -172,6 +175,52 @@ def parse_repos(data: object) -> RepoSettings:
     return RepoSettings(allowed_orgs=tuple(sorted({o.strip().lower() for o in orgs})))
 
 
+# The environment is the only configuration. Each setting is UNIDROID_<SECTION>_<KEY>: UNIDROID_API_KEY,
+# UNIDROID_CHAIN_NETUID, UNIDROID_SANDBOX_NETWORK, ... Exceptions: UNIDROID_MODE is `mode`, UNIDROID_WORK_DIR is
+# `runtime.work_dir` (Compose also mounts it) and UNIDROID_REPOS_ALLOWED_ORGS is a comma-separated list.
+_ENV_SETTINGS: dict[str, dict[str, type]] = {
+    "api": {"url": str, "timeout_s": float, "key": str},
+    "wallet": {"name": str, "hotkey": str, "path": str},
+    "chain": {"network": str, "netuid": int},
+    "polling": {"interval_s": float, "jobs_limit": int},
+    "weights": {"interval_s": float},
+    "runtime": {"host_work_dir": str, "gpus": str, "max_weights_gb": float, "min_free_gb": float,
+                "fetch_attempts": int},
+    "brain": {"image_pattern": str, "memory": str, "pids_limit": int, "replicas": int, "check_timeout_s": int,
+              "pull_timeout_s": int},
+    "sandbox": {"image_pattern": str, "memory": str, "shm_size": str, "pids_limit": int, "network": str,
+                "pull_timeout_s": int},
+    "pins": {"eval_timeout_s": int},
+}
+
+
+def settings_from_env(env: Mapping[str, str]) -> dict[str, Any]:
+    """The nested settings that the UNIDROID_* variables in ``env`` give. Unset or blank variables are skipped."""
+    merged: dict[str, Any] = {}
+
+    def put(section: str | None, key: str, value: object) -> None:
+        target = merged if section is None else merged.setdefault(section, {})
+        target[key] = value
+
+    if (mode := (env.get("UNIDROID_MODE") or "").strip()):
+        put(None, "mode", mode)
+    if (work_dir := (env.get(WORK_DIR_ENV) or "").strip()):
+        put("runtime", "work_dir", work_dir)
+    for section, keys in _ENV_SETTINGS.items():
+        for key, kind in keys.items():
+            name = f"UNIDROID_{section}_{key}".upper()
+            raw = (env.get(name) or "").strip()
+            if not raw:
+                continue
+            try:
+                value: object = raw if kind is str else (int(raw) if kind is int else float(raw))
+            except ValueError:
+                raise ConfigError(f"{name} must be a {'whole number' if kind is int else 'number'}") from None
+            put(section, key, value)
+    if (orgs := (env.get("UNIDROID_REPOS_ALLOWED_ORGS") or "").strip()):
+        put("repos", "allowed_orgs", [o.strip() for o in orgs.split(",") if o.strip()])
+    return merged
+
 def parse_config(data: object) -> Config:
     top = _take(data, "config", ("api", "wallet", "chain", "mode", "polling", "weights", "runtime", "brain",
                                  "sandbox", "repos", "pins"))
@@ -221,7 +270,7 @@ def parse_config(data: object) -> Config:
         jobs_limit=int(_number(polling.get("jobs_limit", 5), "polling.jobs_limit", minimum=1, integer=True)),
         weights_interval_s=_number(weights.get("interval_s", 1800), "weights.interval_s", minimum=60),
         runtime=RuntimeSettings(
-            work_dir=Path(_text(runtime.get("work_dir", "/var/lib/unidroid-validator"), "runtime.work_dir")),
+            work_dir=Path(_text(runtime.get("work_dir", DEFAULT_WORK_DIR), "runtime.work_dir")),
             host_work_dir=Path(_text(host_work, "runtime.host_work_dir")) if host_work else None,
             gpus=_text(runtime.get("gpus", "all"), "runtime.gpus"),
             max_weights_gb=_number(runtime.get("max_weights_gb", 100.0), "runtime.max_weights_gb", minimum=0.1),
@@ -253,13 +302,6 @@ def parse_config(data: object) -> Config:
     )
 
 
-def load_config(path: str | Path) -> Config:
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigError(f"cannot read {path}: {exc}") from exc
-    try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"{path} is not valid YAML: {exc}") from exc
-    return parse_config(data)
+def load_config(env: Mapping[str, str] | None = None) -> Config:
+    """The configuration from the UNIDROID_* environment variables (Compose passes `.env` in)."""
+    return parse_config(settings_from_env(os.environ if env is None else env))
