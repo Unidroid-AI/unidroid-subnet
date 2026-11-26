@@ -478,7 +478,7 @@ class BrainRuntime:
             status = json.loads((out_dir / STATUS_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
-        if status.get("stage") in ("gpu", "install"):
+        if status.get("stage") in ("gpu", "install", "config"):
             return Deferred(f"the sandbox could not start ({status.get('stage')}: {status.get('code')})")
         state = self.docker.state(brain_name)
         if state is not None and state["status"] not in ("running", "created", "restarting"):

@@ -53,6 +53,10 @@ def test_connect_wait_has_a_default_and_a_ceiling():
         "runtime: brain\nbenchmark_env_id: b\nbrain: {socket_dir: '/run/..'}",
         "runtime: brain\nbenchmark_env_id: b\nbrain: {socket_dir: /run/brain, connect_wait_s: -1}",
         "runtime: brain\nbenchmark_env_id: b\nbrain: {socket_dir: /run/brain, connect_wait_s: true}",
+        "runtime: brain\nbenchmark_env_id: b\nbrain: {socket_dir: /run/brain, placement: shared}",
+        "runtime: brain\nbenchmark_env_id: b\nbrain: {socket_dir: /run/brain, step_timeout_s: 0}",
+        "runtime: brain\nbenchmark_env_id: b\nbrain: {socket_dir: /run/brain, open_loop_horizon: 0}",
+        "runtime: brain\nbenchmark_env_id: b\ncategory: invalid\nbrain: {socket_dir: /run/brain}",
     ],
 )
 def test_a_bad_eval_config_is_deferred_not_blamed_on_the_miner(text):
@@ -369,7 +373,7 @@ def test_a_docker_error_running_the_sandbox_is_deferred(env):
         env.rt.evaluate(env.inputs)
 
 
-@pytest.mark.parametrize("stage", ["gpu", "install"])
+@pytest.mark.parametrize("stage", ["gpu", "install", "config"])
 def test_a_sandbox_that_could_not_start_is_the_validators_problem(env, stage):
     def sandbox(args):
         (mount_source(args, "/out") / "sandbox_status.json").write_text(json.dumps({"stage": stage, "code": 3}))

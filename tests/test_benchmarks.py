@@ -253,3 +253,15 @@ def test_private_benchmarks_are_evicted_when_no_longer_active(tmp_path):
     assert evict_inactive_private(cache, set()) == 1
     assert not (cache / "benchmarks" / priv_sha).exists()
     assert (cache / "benchmarks" / pub_sha).is_dir(), "public benchmarks stay cached"
+
+
+def test_legacy_untagged_cache_entries_sync_visibility_and_evict_private(tmp_path):
+    from unidroid_subnet.storage.caches import sync_benchmark_visibilities
+
+    rig = Rig(tmp_path)
+    rig.ensure()
+    # Initially visibility was empty; sync from active queue entry marks it private, then eviction removes it.
+    sync_benchmark_visibilities(rig.cache, [BenchmarkRef("franka-tabletop-v13", rig.digest, len(rig.archive), "hosted", "private")])
+    assert evict_inactive_private(rig.cache, set()) == 1
+    assert not (rig.cache / "benchmarks" / rig.digest).exists()
+

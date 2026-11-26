@@ -208,10 +208,26 @@ def parse_job(raw: object) -> Job:
     )
 
 
+def _job_benchmark_sha256(job: Job) -> str:
+    """Digest of the benchmark bundle selected by ``job.eval_config``, when listed in ``job.benchmarks``."""
+    try:
+        env_id = parse_eval_config(job.eval_config).benchmark_env_id
+    except Deferred:
+        env_id = ""
+    if env_id:
+        for bench in job.benchmarks:
+            if bench.benchmark_id == env_id and len(bench.sha256) == 64:
+                return bench.sha256
+    if len(job.benchmarks) == 1 and len(job.benchmarks[0].sha256) == 64:
+        return job.benchmarks[0].sha256
+    return ""
+
+
 def environment_attestation(job: Job) -> dict[str, str]:
-    """The 6 challenge-environment pins/config keys bound on every result status (PROTOCOL.md section 6)."""
+    """Challenge-environment pins, config, and benchmark digest bound on every result status (PROTOCOL.md section 6)."""
     pairs = (
         ("config_sha256", job.config_sha256),
+        ("benchmark_sha256", _job_benchmark_sha256(job)),
         ("task_commit", job.task_commit),
         ("eval_commit", job.eval_commit),
         ("brain_comm_commit", job.brain_comm_commit),
@@ -232,6 +248,14 @@ class EvalView:
     connect_wait_s: float
 
 
+def _positive_int(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 1
+
+
+def _positive_float(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+
+
 def parse_eval_config(text: str) -> EvalView:
     """Read the fields the split depends on. A malformed YAML is the platform's problem (``Deferred``)."""
     try:
@@ -245,14 +269,28 @@ def parse_eval_config(text: str) -> EvalView:
     env_id = data.get("benchmark_env_id")
     if not isinstance(env_id, str) or not _BENCHMARK_ID.match(env_id):
         raise Deferred("eval_config needs a valid 'benchmark_env_id'")
+    for key in ("num_episodes", "max_episode_steps", "num_envs"):
+        if data.get(key) is not None and not _positive_int(data[key]):
+            raise Deferred(f"eval_config {key} must be a positive integer")
+    for key in ("max_episode_time_s", "timeout_seconds"):
+        if data.get(key) is not None and not _positive_float(data[key]):
+            raise Deferred(f"eval_config {key} must be a positive number")
+    if data.get("category") is not None and data["category"] not in ("navigation", "manipulation"):
+        raise Deferred("eval_config category must be 'navigation' or 'manipulation'")
     brain = data.get("brain")
     if not isinstance(brain, dict):
         raise Deferred("eval_config needs a 'brain' section")
     socket_dir = brain.get("socket_dir")
     if not isinstance(socket_dir, str) or not _SOCKET_DIR.match(socket_dir) or socket_dir.split("/")[-1] in (".", ".."):
         raise Deferred("eval_config brain.socket_dir must be /run/<name>")
+    if "step_timeout_s" in brain and not _positive_float(brain["step_timeout_s"]):
+        raise Deferred("eval_config brain.step_timeout_s must be a positive number")
+    if "open_loop_horizon" in brain and not _positive_int(brain["open_loop_horizon"]):
+        raise Deferred("eval_config brain.open_loop_horizon must be a positive integer")
+    if "placement" in brain and brain["placement"] not in ("paired", "split"):
+        raise Deferred("eval_config brain.placement must be 'paired' or 'split'")
     wait = brain.get("connect_wait_s", DEFAULT_CONNECT_WAIT_S)
-    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait <= 0:
+    if not _positive_float(wait):
         raise Deferred("eval_config brain.connect_wait_s must be a positive number")
     return EvalView(env_id, socket_dir, min(float(wait), MAX_CONNECT_WAIT_S))
 

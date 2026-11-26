@@ -47,7 +47,12 @@ from unidroid_subnet.models import (  # noqa: F401 - re-exported for callers/tes
     score_of,
     with_grant,
 )
-from unidroid_subnet.storage.caches import RepoCache, ensure_benchmark, evict_inactive_private
+from unidroid_subnet.storage.caches import (
+    RepoCache,
+    ensure_benchmark,
+    evict_inactive_private,
+    sync_benchmark_visibilities,
+)
 from unidroid_subnet.storage.outbox import BACKOFF_STEPS_S, BackoffEntry, Outbox
 
 log = logging.getLogger(__name__)
@@ -392,6 +397,7 @@ class Validator:
         now = self._monotonic()
         parsed_jobs: list[Job] = []
         active_bench_shas: set[str] = set()
+        active_bench_refs = []
         for raw in raw_queue:
             try:
                 candidate = parse_job(raw)
@@ -401,10 +407,12 @@ class Validator:
             parsed_jobs.append(candidate)
             self.outbox.drop_stale_for_job(candidate)
             for bench in candidate.benchmarks:
+                active_bench_refs.append(bench)
                 if bench.sha256:
                     active_bench_shas.add(bench.sha256.lower())
 
         flushed = self.flush_outbox()
+        sync_benchmark_visibilities(self.cfg.cache_dir, active_bench_refs)
         evict_inactive_private(self.cfg.cache_dir, active_bench_shas)
         self._prune_tracking({j.job_id for j in parsed_jobs}, now)
 

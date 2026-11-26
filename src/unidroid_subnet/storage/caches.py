@@ -52,13 +52,53 @@ def _supports_kwarg(fn: Callable[..., object], name: str) -> bool:
     return name in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
 
 
+def _write_meta(directory: Path, benchmark_id: str, sha256: str, visibility: str) -> None:
+    (directory / _META).write_text(
+        json.dumps({"benchmark_id": benchmark_id, "sha256": sha256, "visibility": visibility}),
+        encoding="utf-8",
+    )
+
+
+def _refresh_visibility(directory: Path, ref: BenchmarkRef) -> None:
+    if not ref.visibility:
+        return
+    meta_path = directory / _META
+    existing: dict[str, object] = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, ValueError):
+            existing = {}
+    wanted = ref.visibility.lower()
+    if str(existing.get("visibility") or "").lower() != wanted:
+        _write_meta(directory, ref.benchmark_id, ref.sha256, wanted)
+
+
+def sync_benchmark_visibilities(cache_dir: Path, refs: list[BenchmarkRef] | tuple[BenchmarkRef, ...]) -> None:
+    """Backfill or update cached ``.unidroid-meta.json`` visibility from active queue entries."""
+    bench_root = cache_dir / "benchmarks"
+    if not bench_root.is_dir():
+        return
+    for ref in refs:
+        if len(ref.sha256) == 64 and ref.visibility:
+            entry = bench_root / ref.sha256
+            if entry.is_dir():
+                _refresh_visibility(entry, ref)
+
+
 def ensure_benchmark(api: Api, ref: BenchmarkRef, cache_dir: Path) -> Path:
     """Ensure ``ref`` is downloaded, verified against ``ref.sha256``, and extracted. Raises ``Deferred``."""
     if len(ref.sha256) != 64:
         raise Deferred(f"benchmark {ref.benchmark_id} has no sha256 in the job")
     final = cache_dir / "benchmarks" / ref.sha256
-    if (final / _VERIFIED).is_file():
-        return bundle_root(final)
+    root_verified = final / _VERIFIED
+    if root_verified.is_file():
+        root = bundle_root(final)
+        if root == final or (root / _VERIFIED).is_file() or root_verified.is_file():
+            _refresh_visibility(final, ref)
+            return root
     try:
         grant = api.benchmark_download(ref.benchmark_id)
     except ApiError as exc:
@@ -93,10 +133,7 @@ def ensure_benchmark(api: Api, ref: BenchmarkRef, cache_dir: Path) -> Path:
             raise Deferred(f"benchmark {ref.benchmark_id} is not a valid zip") from exc
         archive.unlink(missing_ok=True)
         visibility = str(grant.get("visibility") or ref.visibility or "").lower()
-        (extracted / _META).write_text(
-            json.dumps({"benchmark_id": ref.benchmark_id, "sha256": ref.sha256, "visibility": visibility}),
-            encoding="utf-8",
-        )
+        _write_meta(extracted, ref.benchmark_id, ref.sha256, visibility)
         (extracted / _VERIFIED).write_text(ref.sha256 + "\n", encoding="utf-8")
         if final.exists():
             shutil.rmtree(final, ignore_errors=True)
@@ -116,7 +153,7 @@ def evict_inactive_private(cache_dir: Path, active_sha256s: set[str]) -> int:
         if not entry.is_dir() or entry.name.startswith(".tmp") or entry.name.lower() in active_sha256s:
             continue
         meta_path = entry / _META
-        visibility = ""
+        visibility = "private"
         if meta_path.is_file():
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
