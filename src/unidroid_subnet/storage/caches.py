@@ -249,10 +249,9 @@ class RepoCache:
         self,
         task: tuple[str, str],
         evaluator: tuple[str, str],
-        comm: tuple[str, str],
-    ) -> tuple[Path, Path, Path]:
-        """(task package, evaluator repo, brain-comm), each a ``(repository link, commit)`` pair."""
-        return self.checkout(*task), self.checkout(*evaluator), self.checkout(*comm)
+    ) -> tuple[Path, Path]:
+        """(task package, evaluator repo), each a ``(repository link, commit)`` pair. brain-comm is in the images."""
+        return self.checkout(*task), self.checkout(*evaluator)
 
     def prune_lru(self, keep_commits: set[str], *, max_entries: int = 24) -> int:
         """Evict oldest unpinned commit checkouts when total cached checkouts exceed ``max_entries``."""

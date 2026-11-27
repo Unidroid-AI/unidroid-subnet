@@ -130,7 +130,7 @@ class JobRunner:
             raise Deferred(f"job {job.job_id}: fetch failed: {exc}") from exc
         return with_grant(job, grant)
 
-    def _pins(self, job: Job) -> tuple[tuple[str, str], tuple[str, str], tuple[str, str]]:
+    def _pins(self, job: Job) -> tuple[tuple[str, str], tuple[str, str]]:
         """Validate challenge pins and local allowlists. Raises ``PinError`` (a ``Deferred`` subclass)."""
         missing = [
             name
@@ -138,8 +138,6 @@ class JobRunner:
                 ("task_commit", job.task_commit),
                 ("eval_commit", job.eval_commit),
                 ("sandbox_image", job.sandbox_image),
-                ("brain_comm_repo", job.brain_comm_repo),
-                ("brain_comm_commit", job.brain_comm_commit),
             )
             if not value
         ]
@@ -148,7 +146,6 @@ class JobRunner:
         for name, value in (
             ("task_commit", job.task_commit),
             ("eval_commit", job.eval_commit),
-            ("brain_comm_commit", job.brain_comm_commit),
         ):
             if not is_commit(value):
                 raise PinError(f"the challenge's {name} is not a full 40-character commit SHA")
@@ -161,7 +158,6 @@ class JobRunner:
         for name, link, commit in (
             ("task_repo", job.task_repo, job.task_commit),
             ("eval_repo", job.eval_repo, job.eval_commit),
-            ("brain_comm_repo", job.brain_comm_repo, job.brain_comm_commit),
         ):
             normalized = normalize_repo_url(link)
             if normalized is None:
@@ -169,11 +165,11 @@ class JobRunner:
             if not self.cfg.repos.allows(normalized):
                 raise PinError(f"the challenge's {name} is not in this validator's repos.allowed_orgs")
             pairs.append((normalized, commit))
-        return pairs[0], pairs[1], pairs[2]
+        return pairs[0], pairs[1]
 
     def run(self, job: Job) -> Outcome:
         """Evaluate one job. Returns the outcome to post. Raises ``Deferred`` when nothing should be posted."""
-        task_pin, eval_pin, comm_pin = self._pins(job)
+        task_pin, eval_pin = self._pins(job)
         view = parse_eval_config(job.eval_config)
         benchmark = next((b for b in job.benchmarks if b.benchmark_id == view.benchmark_env_id), None)
         if benchmark is None:
@@ -182,15 +178,16 @@ class JobRunner:
             )
         self._check_disk()
 
-        task, evaluator, comm = self.repos.for_job(task_pin, eval_pin, comm_pin)
+        task, evaluator = self.repos.for_job(task_pin, eval_pin)
         if hasattr(self.repos, "prune_lru"):
-            self.repos.prune_lru({job.task_commit, job.eval_commit, job.brain_comm_commit})
+            self.repos.prune_lru({job.task_commit, job.eval_commit})
         benchmark_dir = ensure_benchmark(self.api, benchmark, self.cfg.cache_dir)
         self.runtime.ensure_sandbox_image(job.sandbox_image)
         try:
             self.runtime.ensure_image(job.brain.image)
         except DockerError as exc:
             raise Deferred(str(exc)) from exc
+        self.runtime.check_protocols(job.sandbox_image, job.brain.image)
 
         env_att = environment_attestation(job)
         label = f"{job.submission_id}-{uuid.uuid4().hex[:8]}"
@@ -213,7 +210,6 @@ class JobRunner:
                     brain_image=job.brain.image,
                     task=task,
                     evaluator=evaluator,
-                    comm=comm,
                     benchmark=benchmark_dir,
                     sandbox_image=job.sandbox_image,
                 )

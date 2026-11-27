@@ -7,10 +7,10 @@ import json
 
 import pytest
 from helpers import (
-    HEX_A,
     HEX_B,
     HEX_C,
     IMAGE,
+    SANDBOX_IMAGE,
     FakeApi,
     FakeClock,
     FakeDocker,
@@ -24,7 +24,7 @@ from helpers import (
 from unidroid_subnet.clients.api import parse_job
 from unidroid_subnet.engine import submission as real_hf
 from unidroid_subnet.engine import validator as evaluator_module
-from unidroid_subnet.engine.runtime import BrainRuntime, PathMap, Result
+from unidroid_subnet.engine.runtime import PROTOCOL_LABEL, BrainRuntime, DockerError, PathMap, Result
 from unidroid_subnet.engine.validator import JobRunner, Outcome, results_digest
 from unidroid_subnet.errors import Deferred, Failed
 
@@ -33,14 +33,14 @@ BUNDLE_URL = "https://files.example/bundle.zip?X-Sig=SECRET"
 
 class FakeRepos:
     def __init__(self, base):
-        self.dirs = [base / n for n in ("task", HEX_C, "comm")]
+        self.dirs = [base / n for n in ("task", HEX_C)]
         for d in self.dirs:
             d.mkdir(parents=True, exist_ok=True)
         self.calls = 0
 
-    def for_job(self, task, evaluator, comm):
+    def for_job(self, task, evaluator):
         self.calls += 1
-        self.last = (task, evaluator, comm)
+        self.last = (task, evaluator)
         return tuple(self.dirs)
 
 
@@ -263,8 +263,7 @@ def test_the_eval_commit_is_the_evaluator_version(tmp_path, monkeypatch):
     assert rig.runner.run(rig.job()).results["evaluator"]["version"] == HEX_C[:12]
     # The commits that were checked out are the ones the job (that is, the challenge) pins.
     assert rig.repos.last == (("https://github.com/unidroid-ai/task-franka-tabletop", HEX_B),
-                              ("https://github.com/unidroid-ai/isaac-eval", HEX_C),
-                              ("https://github.com/unidroid-ai/brain-comm", HEX_A))
+                              ("https://github.com/unidroid-ai/isaac-eval", HEX_C))
 
 
 def test_the_sandbox_that_runs_is_the_challenges_image(rig):
@@ -275,15 +274,14 @@ def test_the_sandbox_that_runs_is_the_challenges_image(rig):
     assert rig.docker.calls[-1][-1] == other  # the last container started is the sandbox, in that image
 
 
-@pytest.mark.parametrize("missing", ["task_commit", "eval_commit", "sandbox_image", "brain_comm_repo",
-                                     "brain_comm_commit"])
+@pytest.mark.parametrize("missing", ["task_commit", "eval_commit", "sandbox_image"])
 def test_a_challenge_without_a_pin_is_deferred_and_runs_nothing(rig, missing):
     with pytest.raises(Deferred, match=f"no {missing}"):
         rig.runner.run(rig.job(**{missing: ""}))
     assert rig.repos.calls == 0 and rig.docker.calls == [] and rig.benchmark_calls == []
 
 
-@pytest.mark.parametrize("field", ["task_commit", "eval_commit", "brain_comm_commit"])
+@pytest.mark.parametrize("field", ["task_commit", "eval_commit"])
 @pytest.mark.parametrize("value", ["main", "v1.0.0", "abc123", "A" * 40])
 def test_a_branch_tag_or_short_sha_is_not_a_pin_and_is_deferred(rig, field, value):
     with pytest.raises(Deferred, match=f"{field}.*40-character"):
@@ -307,6 +305,40 @@ def test_a_sandbox_image_the_operator_does_not_allow_is_deferred_and_never_pulle
         rig.runner.run(rig.job(sandbox_image=image))
     assert not [c for c in rig.docker.calls if c and c[0] == "pull"]
     assert rig.leftovers() == []
+
+
+def test_a_brain_comm_is_never_checked_out_or_mounted(rig):
+    rig.runner.run(rig.job())
+    assert len(rig.repos.last) == 2
+    sandbox = rig.docker.calls[-1]
+    assert not any("brain-comm" in arg and ":/src/" in arg for arg in sandbox)
+
+
+def test_matching_protocol_labels_let_the_job_run(rig):
+    rig.docker.labels = {SANDBOX_IMAGE: {PROTOCOL_LABEL: "2.1"}, IMAGE: {PROTOCOL_LABEL: "2.1"}}
+    assert rig.runner.run(rig.job()).status == "scored"
+
+
+def test_a_sandbox_and_a_brain_with_different_protocols_are_deferred_and_run_nothing(rig):
+    rig.docker.labels = {SANDBOX_IMAGE: {PROTOCOL_LABEL: "2.0"}, IMAGE: {PROTOCOL_LABEL: "1.0"}}
+    with pytest.raises(Deferred, match=r"sandbox image speaks brain-comm protocol 2\.0 and the brain image 1\.0"):
+        rig.runner.run(rig.job())
+    assert not [c for c in rig.docker.calls if "-d" in c or "check" in c]
+    assert rig.leftovers() == []
+
+
+@pytest.mark.parametrize("which", [SANDBOX_IMAGE, IMAGE])
+def test_an_image_without_the_protocol_label_is_deferred(rig, which):
+    rig.docker.labels = {which: {}}
+    with pytest.raises(Deferred, match="no ai.unidroid.brain-comm.protocol label"):
+        rig.runner.run(rig.job())
+    assert rig.leftovers() == []
+
+
+def test_images_that_cannot_be_inspected_are_deferred(rig):
+    rig.docker.labels_error = DockerError("docker could not inspect")
+    with pytest.raises(Deferred, match="could not inspect"):
+        rig.runner.run(rig.job())
 
 
 def test_the_brain_image_given_to_docker_is_the_jobs_pinned_digest(rig):

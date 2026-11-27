@@ -84,8 +84,6 @@ class Job:
     task_commit: str = ""
     eval_commit: str = ""
     sandbox_image: str = ""
-    brain_comm_repo: str = ""
-    brain_comm_commit: str = ""
     manifest_hash: str = ""
     signature: str = field(default="", repr=False)
     config_sha256: str = ""
@@ -200,8 +198,6 @@ def parse_job(raw: object) -> Job:
         task_commit=str(raw.get("task_commit") or ""),
         eval_commit=str(raw.get("eval_commit") or ""),
         sandbox_image=str(raw.get("sandbox_image") or ""),
-        brain_comm_repo=str(raw.get("brain_comm_repo") or ""),
-        brain_comm_commit=str(raw.get("brain_comm_commit") or ""),
         manifest_hash=str(raw_manifest).lower() if isinstance(raw_manifest, str) else "",
         signature=raw_sig if isinstance(raw_sig, str) else "",
         config_sha256=config_sha256,
@@ -230,7 +226,6 @@ def environment_attestation(job: Job) -> dict[str, str]:
         ("benchmark_sha256", _job_benchmark_sha256(job)),
         ("task_commit", job.task_commit),
         ("eval_commit", job.eval_commit),
-        ("brain_comm_commit", job.brain_comm_commit),
         ("sandbox_image", job.sandbox_image),
         ("brain_image", job.brain.image),
     )

@@ -118,7 +118,7 @@ def test_the_brain_has_a_gpu_but_no_network_benchmark_or_write_access_to_the_sub
 
 def sandbox(cfg, **kw):
     args = dict(image=SANDBOX_IMAGE, benchmark_id="franka-tabletop-v13", socket_dir="/run/brain", sockets="/h/run", config_dir="/h/config",
-                out_dir="/h/out", task="/h/task", evaluator="/h/eval", comm="/h/comm", benchmark="/h/bench")
+                out_dir="/h/out", task="/h/task", evaluator="/h/eval", benchmark="/h/bench")
     args.update(kw)
     return runtime.sandbox_command(cfg, "unidroid-sandbox-x", **args)
 
@@ -126,7 +126,8 @@ def sandbox(cfg, **kw):
 def test_the_sandbox_has_the_benchmark_and_no_miner_code(cfg):
     cmd = sandbox(cfg)
     assert "/h/bench:/benchmark/franka-tabletop-v13:ro" in cmd
-    assert all(src in cmd for src in ("/h/task:/src/task:ro", "/h/eval:/src/eval:ro", "/h/comm:/src/brain-comm:ro"))
+    assert all(src in cmd for src in ("/h/task:/src/task:ro", "/h/eval:/src/eval:ro"))
+    assert "brain-comm" not in flat(cmd), "brain-comm is part of the sandbox image, not a mount"
     assert "/submission" not in flat(cmd) and "weights" not in flat(cmd)
     assert cmd[-1] == SANDBOX_IMAGE
 
@@ -189,13 +190,13 @@ class Env:
         self.submission = job_dir / "submission"
         (self.submission / "brain").mkdir(parents=True)
         (self.submission / "brain" / "policy.py").write_text("x")
-        dirs = {n: self.work / "cache" / n for n in ("task", "eval", "comm", "bench")}
+        dirs = {n: self.work / "cache" / n for n in ("task", "eval", "bench")}
         for path in dirs.values():
             path.mkdir(parents=True)
         self.inputs = EvalInputs(
             label="7-abc", job_dir=job_dir, submission=self.submission, eval_config=EVAL_YAML,
             view=parse_eval_config(EVAL_YAML), brain_image=IMAGE, task=dirs["task"], evaluator=dirs["eval"],
-            comm=dirs["comm"], benchmark=dirs["bench"],
+            benchmark=dirs["bench"],
             sandbox_image=SANDBOX_IMAGE)
 
     def commands(self, word):

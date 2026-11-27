@@ -168,14 +168,12 @@ def test_a_missing_git_binary_is_deferred(tmp_path):
         RepoCache(tmp_path / "cache", run=run).checkout(URL, HEX_A)
 
 
-def test_for_job_checks_out_exactly_the_three_pinned_commits(tmp_path, origin):
+def test_for_job_checks_out_exactly_the_two_pinned_commits(tmp_path, origin):
     bare, first, second = origin
     cache = make_cache(tmp_path, bare)
-    task, evaluator, comm = cache.for_job(("https://github.com/Unidroid-AI/task-x", first), (URL, second),
-                                          ("https://github.com/unidroid-ai/brain-comm", first))
+    task, evaluator = cache.for_job(("https://github.com/Unidroid-AI/task-x", first), (URL, second))
     assert git(task, "rev-parse", "HEAD") == first and git(evaluator, "rev-parse", "HEAD") == second
-    assert git(comm, "rev-parse", "HEAD") == first
-    assert task != comm  # one directory per repository and commit, never a shared "latest"
+    assert task != evaluator  # one directory per repository and commit, never a shared "latest"
 
 
 @pytest.mark.parametrize("commit", ["main", "HEAD", "v1.0.0", "abc123", "../../x", "A" * 40, ""])

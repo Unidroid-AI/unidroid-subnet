@@ -22,7 +22,6 @@ ENV_ATTESTATION_KEYS = (
     "config_sha256",
     "task_commit",
     "eval_commit",
-    "brain_comm_commit",
     "sandbox_image",
     "brain_image",
 )

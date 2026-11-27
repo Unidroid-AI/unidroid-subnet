@@ -82,6 +82,17 @@ class Docker:
             return []
         return [str(d) for d in digests] if isinstance(digests, list) else []
 
+    def image_labels(self, ref: str) -> dict[str, str]:
+        """The image's labels. Raises ``DockerError`` when the image cannot be inspected."""
+        result = self.run(["image", "inspect", "--format", "{{json .Config.Labels}}", ref], timeout=60)
+        if result.returncode != 0:
+            raise DockerError(f"docker could not inspect {ref}")
+        try:
+            labels = json.loads(result.stdout.strip() or "null")
+        except ValueError:
+            return {}
+        return {str(k): str(v) for k, v in labels.items()} if isinstance(labels, dict) else {}
+
     def local_digest_refs(self) -> list[str]:
         result = self.run(["image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}"], timeout=60)
         if result.returncode != 0:
@@ -125,6 +136,7 @@ class Docker:
             log.warning("could not remove container %s", name)
 
 
+PROTOCOL_LABEL = "ai.unidroid.brain-comm.protocol"
 RESULT_FILES = ("evaluation_result.json", "results.json")
 RESULT_FILE = RESULT_FILES[0]
 STATUS_FILE = "sandbox_status.json"
@@ -208,7 +220,6 @@ def sandbox_command(
     out_dir: str,
     task: str,
     evaluator: str,
-    comm: str,
     benchmark: str,
 ) -> list[str]:
     return [
@@ -223,7 +234,7 @@ def sandbox_command(
         "-e", f"UNIDROID_BENCHMARK_ID={benchmark_id}", "-e", f"UNIDROID_EVAL_TIMEOUT={cfg.pins.eval_timeout_s}",
         "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*",
         "-v", f"{sockets}:{socket_dir}",
-        "-v", f"{task}:/src/task:ro", "-v", f"{evaluator}:/src/eval:ro", "-v", f"{comm}:/src/brain-comm:ro",
+        "-v", f"{task}:/src/task:ro", "-v", f"{evaluator}:/src/eval:ro",
         "-v", f"{benchmark}:/benchmark/{benchmark_id}:ro",
         "-v", f"{config_dir}:/config:ro", "-v", f"{out_dir}:/out",
         image,
@@ -242,7 +253,6 @@ class EvalInputs:
     brain_image: str
     task: Path
     evaluator: Path
-    comm: Path
     benchmark: Path
     sandbox_image: str
 
@@ -315,6 +325,28 @@ class BrainRuntime:
         except DockerError as exc:
             raise Deferred(str(exc)) from exc
         self._scrub_image = image
+
+    def check_protocols(self, sandbox_image: str, brain_image: str) -> None:
+        """The sandbox is brain-comm's client and the brain image its server; they must speak one protocol.
+
+        Both images carry ``ai.unidroid.brain-comm.protocol``. An image without it, or two that differ, is a
+        challenge pin problem, so it is deferred and never posted as the miner's failure.
+        """
+        try:
+            found = {
+                "sandbox": self.docker.image_labels(sandbox_image).get(PROTOCOL_LABEL, ""),
+                "brain": self.docker.image_labels(brain_image).get(PROTOCOL_LABEL, ""),
+            }
+        except DockerError as exc:
+            raise Deferred(str(exc)) from exc
+        for what, value in found.items():
+            if not value:
+                raise PinError(f"the {what} image has no {PROTOCOL_LABEL} label: it was not built with brain-comm baked in")
+        if found["sandbox"] != found["brain"]:
+            raise PinError(
+                f"the sandbox image speaks brain-comm protocol {found['sandbox']} and the brain image "
+                f"{found['brain']}: the challenge needs a sandbox and a brain built for the same protocol"
+            )
 
     def _resolve_scrub_image(self) -> str | None:
         if self._scrub_image is not None:
@@ -412,7 +444,6 @@ class BrainRuntime:
             out_dir=self.paths.host(out_dir),
             task=self.paths.host(inp.task),
             evaluator=self.paths.host(inp.evaluator),
-            comm=self.paths.host(inp.comm),
             benchmark=self.paths.host(inp.benchmark),
         )
         try:

@@ -29,7 +29,7 @@ IMAGE = "ghcr.io/unidroid-ai/brain@sha256:" + "d" * 64
 SANDBOX_IMAGE = "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "e" * 64
 TASK_REPO = "https://github.com/Unidroid-AI/task-franka-tabletop"
 EVAL_REPO = "https://github.com/Unidroid-AI/isaac-eval"
-COMM_REPO = "https://github.com/Unidroid-AI/brain-comm"
+PROTOCOL = "1.0"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 EVAL_YAML = """\
@@ -137,8 +137,6 @@ def make_job(sub: Submission | None = None, **overrides) -> dict:
         "task_commit": HEX_B,
         "eval_commit": HEX_C,
         "sandbox_image": SANDBOX_IMAGE,
-        "brain_comm_repo": COMM_REPO,
-        "brain_comm_commit": HEX_A,
         "benchmarks": [{"benchmark_id": "franka-tabletop-v13", "sha256": "e" * 64, "size_bytes": 10, "source": "hosted"}],
         "deadline": "2026-11-10T00:00:00Z",
         "bundle": sub.bundle,
@@ -358,6 +356,14 @@ class FakeDocker:
         self.scrub = Result(0, "", "")
         self.leftovers: list[str] = []
         self.info_error = None
+        # Both images carry brain-comm's protocol label, as the published ones do.
+        self.labels: dict[str, dict[str, str]] = {}
+        self.labels_error = None
+
+    def image_labels(self, ref):
+        if self.labels_error:
+            raise self.labels_error
+        return self.labels.get(ref, {"ai.unidroid.brain-comm.protocol": PROTOCOL})
 
     def write_result(self, args, score=0.5):
         out = mount_source(args, "/out")
