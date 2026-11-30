@@ -11,7 +11,7 @@ import pytest
 from helpers import FakeApi, FakeDocker, FakeSigner, Submission, make_config, make_job
 
 from unidroid_subnet.clients.api import ApiError
-from unidroid_subnet.clients.chain import ChainError
+from unidroid_subnet.clients.chain import ChainError, RateLimited
 from unidroid_subnet.engine import validator as validator_module
 from unidroid_subnet.engine.runtime import DockerError
 from unidroid_subnet.engine.validator import (
@@ -429,6 +429,33 @@ def test_the_weights_loop_retries_soon_after_a_failure_and_keeps_going(rig):
     rig.validator.stop = StopAfter(2)
     rig.validator.weights_loop()
     assert rig.validator.stop.waits == [validator_module.WEIGHTS_RETRY_S] * 2
+
+
+def test_the_weights_loop_sleeps_exactly_until_the_chain_allows_an_update(rig, caplog):
+    rig.chain.error = RateLimited("too soon", 732.0)
+    rig.validator.stop = StopAfter(1)
+    with caplog.at_level(logging.INFO):
+        rig.validator.weights_loop()
+    assert rig.validator.stop.waits == [732.0 + validator_module.WEIGHTS_RATE_LIMIT_MARGIN_S]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR], "a rate limit is not an error"
+
+
+def test_a_rate_limit_without_a_figure_retries_on_the_normal_short_delay(rig):
+    rig.chain.error = RateLimited("SettingWeightsTooFast")
+    rig.validator.stop = StopAfter(1)
+    rig.validator.weights_loop()
+    assert rig.validator.stop.waits == [validator_module.WEIGHTS_RETRY_S]
+
+
+@pytest.mark.parametrize(("retry_after", "expected"), [
+    (0.0, validator_module.WEIGHTS_MIN_WAIT_S),
+    (10_000_000.0, validator_module.WEIGHTS_MAX_WAIT_S),
+])
+def test_the_rate_limit_wait_is_bounded(rig, retry_after, expected):
+    rig.chain.error = RateLimited("x", retry_after)
+    rig.validator.stop = StopAfter(1)
+    rig.validator.weights_loop()
+    assert rig.validator.stop.waits == [expected]
 
 
 # ---------------------------------------------------------------- the whole process

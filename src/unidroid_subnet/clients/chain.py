@@ -24,6 +24,7 @@ arithmetic needs no chain:
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -63,6 +64,37 @@ class ChainError(Exception):
     pass
 
 
+class RateLimited(ChainError):
+    """The chain refused the weights only because they were set too recently (the subnet's weights rate limit).
+
+    This is expected whenever the process restarts or another instance shares the hotkey; it is not a failure.
+    ``retry_after_s`` is how long the chain says to wait, or ``None`` when the message gave no figure.
+    """
+
+    def __init__(self, message: str, retry_after_s: float | None = None):
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+# The chain's refusal reads: "Weights on netuid 49 were last set 39 blocks ago; the rate limit is 100 blocks.
+# Retry in ~61 blocks (~732s)." Older SDKs just name the error: "SettingWeightsTooFast".
+_RETRY_IN = re.compile(r"retry in ~?\s*(\d+)\s*blocks?(?:\s*\(~?\s*(\d+(?:\.\d+)?)\s*s\))?", re.IGNORECASE)
+_RATE_LIMIT_HINTS = ("rate limit", "settingweightstoofast", "setting weights too fast", "weights were last set")
+SECONDS_PER_BLOCK = 12.0
+
+
+def rate_limit_from(text: str) -> RateLimited | None:
+    """A ``RateLimited`` when ``text`` is the chain's weights-rate-limit refusal, else ``None``."""
+    lowered = text.lower()
+    if not any(hint in lowered for hint in _RATE_LIMIT_HINTS):
+        return None
+    found = _RETRY_IN.search(text)
+    retry_after = None
+    if found:
+        retry_after = float(found.group(2)) if found.group(2) else int(found.group(1)) * SECONDS_PER_BLOCK
+    return RateLimited(text, retry_after)
+
+
 class Chain(Protocol):
     def hotkey_uids(self) -> dict[str, int]:
         """Hotkey to UID for every neuron registered on the subnet now."""
@@ -99,13 +131,20 @@ class BittensorChain:
             response = self._bt.set_weights(self.netuid, {int(uid): float(w) for uid, w in weights.items()},
                                             wallet=self.wallet, network=self.network)
         except Exception as exc:
-            raise ChainError(f"set_weights failed: {type(exc).__name__}: {exc}") from exc
+            text = f"{type(exc).__name__}: {exc}"
+            limited = rate_limit_from(text)
+            if limited is not None:
+                raise RateLimited(f"set_weights failed: {text}", limited.retry_after_s) from exc
+            raise ChainError(f"set_weights failed: {text}") from exc
         # Some SDK versions report a refusal through the return value instead of raising.
         success = getattr(response, "success", None)
         if success is None and isinstance(response, tuple) and response and isinstance(response[0], bool):
             success = response[0]
         if success is False:
             message = getattr(response, "message", None) or (response[1] if isinstance(response, tuple) and len(response) > 1 else response)
+            limited = rate_limit_from(str(message))
+            if limited is not None:
+                raise RateLimited(f"set_weights was refused: {message}", limited.retry_after_s)
             raise ChainError(f"set_weights was refused: {message}")
 
 

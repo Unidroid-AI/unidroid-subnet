@@ -12,7 +12,14 @@ from typing import ClassVar
 
 import pytest
 
-from unidroid_subnet.clients.chain import BittensorChain, ChainError, HotkeySigner, WalletError
+from unidroid_subnet.clients.chain import (
+    BittensorChain,
+    ChainError,
+    HotkeySigner,
+    RateLimited,
+    WalletError,
+    rate_limit_from,
+)
 
 
 class FakeKeypair:
@@ -71,6 +78,7 @@ class FakeBittensor(types.ModuleType):
         self.metagraph_result = types.SimpleNamespace(neurons=[FakeNeuron("5A", 3), FakeNeuron("5B", 9)])
         self.set_calls = []
         self.set_error = None
+        self.set_return = None
         self.Wallet = FakeWallet
         outer = self
 
@@ -85,6 +93,7 @@ class FakeBittensor(types.ModuleType):
         if self.set_error:
             raise self.set_error
         self.set_calls.append((netuid, weights, wallet, network))
+        return self.set_return
 
 
 @pytest.fixture
@@ -137,6 +146,40 @@ def test_a_chain_refusal_surfaces_as_a_chain_error(bt):
     bt.set_error = RuntimeError("SettingWeightsTooFast")
     with pytest.raises(ChainError, match="set_weights failed: RuntimeError: SettingWeightsTooFast"):
         BittensorChain("finney", 1, object()).set_weights({0: 1.0})
+
+
+def test_the_weights_rate_limit_is_recognised_with_the_wait_the_chain_states(bt):
+    bt.set_error = RuntimeError(
+        "ChainError: Weights on netuid 49 were last set 39 blocks ago; the rate limit is 100 blocks. "
+        "Retry in ~61 blocks (~732s).")
+    with pytest.raises(RateLimited) as caught:
+        BittensorChain("finney", 49, object()).set_weights({0: 1.0})
+    assert caught.value.retry_after_s == 732.0
+    assert isinstance(caught.value, ChainError)
+
+
+def test_a_rate_limit_stating_only_blocks_is_converted_at_twelve_seconds_a_block():
+    assert rate_limit_from("rate limit is 100 blocks. Retry in ~5 blocks").retry_after_s == 60.0
+
+
+def test_a_named_rate_limit_error_has_no_figure():
+    limited = rate_limit_from("SettingWeightsTooFast")
+    assert limited is not None and limited.retry_after_s is None
+
+
+def test_other_errors_are_not_mistaken_for_a_rate_limit(bt):
+    assert rate_limit_from("rpc down; retry in ~5 blocks") is None
+    bt.set_error = RuntimeError("rpc down")
+    with pytest.raises(ChainError) as caught:
+        BittensorChain("finney", 1, object()).set_weights({0: 1.0})
+    assert not isinstance(caught.value, RateLimited)
+
+
+def test_a_rate_limit_reported_through_the_return_value_is_recognised(bt):
+    bt.set_return = (False, "the rate limit is 100 blocks. Retry in ~2 blocks (~24s)")
+    with pytest.raises(RateLimited) as caught:
+        BittensorChain("finney", 1, object()).set_weights({0: 1.0})
+    assert caught.value.retry_after_s == 24.0
 
 
 def test_a_metagraph_error_surfaces_as_a_chain_error(bt):

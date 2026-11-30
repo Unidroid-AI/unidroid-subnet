@@ -25,6 +25,7 @@ from unidroid_subnet.clients.chain import (
     BURN_UID,
     Chain,
     ChainError,
+    RateLimited,
     TargetsError,
     compute_weights,
     describe,
@@ -59,6 +60,9 @@ log = logging.getLogger(__name__)
 
 GB = 1024 ** 3
 WEIGHTS_RETRY_S = 300
+WEIGHTS_RATE_LIMIT_MARGIN_S = 24.0  # two blocks past the chain's stated wait, so the retry lands after the limit
+WEIGHTS_MIN_WAIT_S = 30.0
+WEIGHTS_MAX_WAIT_S = 3600.0
 MAX_TRACKED_BACKOFFS = 512
 
 
@@ -510,6 +514,16 @@ class Validator:
             delay = self.cfg.weights_interval_s
             try:
                 self.weights_once()
+            except RateLimited as exc:
+                # Not a failure: weights were set recently (a restart, or another instance on this hotkey).
+                # Sleep exactly until the chain allows it instead of polling every few minutes.
+                if exc.retry_after_s is None:
+                    delay = min(delay, WEIGHTS_RETRY_S)
+                else:
+                    delay = min(max(exc.retry_after_s + WEIGHTS_RATE_LIMIT_MARGIN_S, WEIGHTS_MIN_WAIT_S),
+                                WEIGHTS_MAX_WAIT_S)
+                log.info("weights were set recently and the chain rate-limits updates; next attempt in %.0fs (%s)",
+                         delay, exc)
             except Exception as exc:
                 delay = min(delay, WEIGHTS_RETRY_S)
                 log.error("setting weights FAILED: %s (retrying in %.0fs)", exc, delay)
