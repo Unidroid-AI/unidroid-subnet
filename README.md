@@ -61,6 +61,8 @@ Miners are blamed only for what their submission causes.
 
 Requires Linux, Docker (and the NVIDIA container toolkit for GPUs), and a registered validator hotkey.
 
+**Recommended GPU:** NVIDIA RTX 4090 (24 GB) or better. The GPU runs the simulator and the brain together, and Isaac Lab needs RT cores, so use an RTX-class card (data-center cards without RT cores, such as A100 and H100, are not supported). Brains reserve up to `max_gpu_mem_gb` (e.g. 16 GiB for pi0.5) and the simulator uses the rest. With more GPUs, set `UNIDROID_RUNTIME_GPUS` to use them.
+
 ```bash
 cp .env.example .env                       # set work dir, API key, wallet, netuid
 docker compose run --rm validator check
