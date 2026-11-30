@@ -1,114 +1,106 @@
-﻿# unidroid-subnet
+﻿<div align="center">
 
-The Unidroid validator. It scores miners' brain submissions and sets chain weights.
+<a href="https://unidroid.ai">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Unidroid-AI/.github/main/profile/assets/logo-horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Unidroid-AI/.github/main/profile/assets/logo-horizontal-light.svg">
+    <img alt="Unidroid" src="https://raw.githubusercontent.com/Unidroid-AI/.github/main/profile/assets/logo-horizontal-light.svg" width="320">
+  </picture>
+</a>
 
-A miner submits a **bundle** (a deterministic stored ZIP with `agent.yaml`, `brain/`, `train/`) and **weights** on
-Hugging Face. The validator verifies the miner's sr25519 signature, rebuilds `/submission` from those two parts,
-verifies every signed hash (`bundle_sha256`, `agent_yaml_sha256`, `weights_digest`, `commit_sha`, `manifest_hash`),
-runs the brain against the benchmark in an isolated two-container split, and posts a signed result with an 11-key
-cryptographic attestation. Separately, it turns the platform's weight targets and the metagraph into one weight vector
-and sets it on chain.
+### unidroid-subnet: the Unidroid validator
+
+Scores robot brains in an isolated sandbox and sets weights on chain.
+
+![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)
+![Python](https://img.shields.io/badge/python-3.11%2B-green)
+
+[**Website**](https://unidroid.ai) &nbsp;|&nbsp; [**Challenges**](https://unidroid.ai/challenges) &nbsp;|&nbsp; [**Docs**](https://unidroid.ai/docs) &nbsp;|&nbsp; [**Discord**](https://discord.gg/eVXezJKjzc) &nbsp;|&nbsp; [**X**](https://x.com/UnidroidAI)
+
+</div>
+
+---
+
+## What is Unidroid?
+
+Unidroid runs open **challenges for robot brains**: VLAs, world-action models and world models. Miners train and submit
+a brain. Independent validators run it against a simulator benchmark. The best brains top the leaderboard and earn
+rewards. This repo is the validator.
+
+- **Signed.** Every hash in a submission is verified before anything runs.
+- **Isolated.** Miner code and the benchmark never share a container.
+- **Attested.** Each score carries a cryptographic record of what ran.
+
+## How it works
 
 ```
-                 ┌──────────────────────── validator (holds the hotkey, no miner code) ───────────────────────┐
- Unidroid API ──▶│ job ─▶ verify sig + hashes ─▶ brain-comm check ─▶ brain/sandbox ─▶ post attested result   │──▶ API
-                 └───────────────────────────────────────────────┬────────────────────────────────────────────┘
-                                                                 │ Docker socket
-                      ┌──────────────────────────────────────────┴──────────────────────────────┐
-                      │ shared GPU (or CPU), shared /run/<name>/brain-<i>.sock                  │
-              ┌───────▼────────┐                                                        ┌───────▼─────────┐
-              │ brain          │ ◀──────────── actions / observations over the socket ─▶│ sandbox         │
-              │ miner code     │                                                        │ IsaacLab/MuJoCo │
-              │ NO network     │                                                        │ pinned eval_repo│
-              │ read-only /sub │                                                        │ benchmark       │
-              └────────────────┘                                                        │ NO miner code   │
-                                                                                        └─────────────────┘
+                ┌───────────── validator (hotkey, no miner code) ─────────────┐
+ Unidroid API ─▶│ job ─▶ verify ─▶ brain-comm check ─▶ run ─▶ post result     │─▶ API
+                └──────────────────────────┬──────────────────────────────────┘
+                                           │ Docker socket
+                      ┌────────────────────┴────────────────────┐
+              ┌───────▼────────┐   unix socket   ┌──────────────▼──┐
+              │ brain          │ ◀─────────────▶ │ sandbox         │
+              │ miner code     │                 │ IsaacLab/MuJoCo │
+              │ no network     │                 │ pinned eval repo│
+              └────────────────┘                 └─────────────────┘
 ```
 
-The miner's code and the benchmark never share a container.
+Separately, the validator turns platform weight targets and the metagraph into one weight vector and sets it on chain.
 
-## What a job ends as
-
-| Outcome | When | Posted |
+| Outcome | Meaning | Posted |
 |---|---|---|
-| `scored` | the evaluation produced a valid score in `[0, 1]` | score, `results` (with 11-key `attestation`) |
-| `failed` | the submission is wrong: invalid miner signature, hash or bundle rule mismatch, `brain-comm check` refusal, brain crash or socket timeout, evaluation timeout or invalid result | short sanitized reason + 6-key environment `attestation` |
-| `unavailable` | the model cannot be downloaded at the signed commit (repo, commit or token gone), or Hugging Face stayed unreachable across `runtime.fetch_attempts` tries | short sanitized reason + 6-key environment `attestation` |
-| *deferred* | the problem is on this validator or the challenge's platform pins/allowlist (`PinError`, bad `eval_config`, Docker/GPU/disk/git/benchmark trouble, expired presigned link) | **nothing**. Retried with bounded backoff (5, 15, 30, then 60 minutes) |
+| ✅ `scored` | Valid score in `[0, 1]` | Score and attestation |
+| ❌ `failed` | Bad signature, hash or bundle, brain crash, timeout, invalid result | Reason and attestation |
+| ⚠️ `unavailable` | Model can't be downloaded at the signed commit | Reason and attestation |
+| ⏳ deferred | Validator or platform problem (pins, Docker, GPU, disk) | Nothing; retried with backoff |
 
-A miner is blamed only for what their submission causes. Missing challenge pins or local allowlist
-mismatches (`repos.allowed_orgs`, `sandbox.image_pattern`) raise `PinError` (a `Deferred` subclass) and never post
-`failed` against miners.
+Miners are blamed only for what their submission causes.
 
-## Quick start
+## Run a validator
 
-Requires Linux, Docker (with the NVIDIA container toolkit when `runtime.gpus` is not `"none"`), and a registered
-validator hotkey.
+Requires Linux, Docker (and the NVIDIA container toolkit for GPUs), and a registered validator hotkey.
 
 ```bash
-cp .env.example .env                                   # set work dir, API key, wallet, netuid
-docker compose run --rm validator check                # config, platform subnet, Docker, git
+cp .env.example .env                       # set work dir, API key, wallet, netuid
+docker compose run --rm validator check
 docker compose up -d validator
 ```
 
+| Command | Description |
+|---|---|
+| `check` | Validate config, platform, Docker and git |
+| `run` | Evaluate jobs and set weights |
+| `weights` | Print the weight vector; `--apply` sets it |
+
+Run as `unidroid-validator <command>` or `docker compose run --rm validator <command>`.
+
 ## Configuration
 
-`.env` is the only configuration file; Compose passes it into the container. A setting named `section.key` in this
-document is the variable `UNIDROID_<SECTION>_<KEY>` (`runtime.gpus` is `UNIDROID_RUNTIME_GPUS`). Only the first four
-are needed; the rest have defaults. An unset or blank variable uses the default; a malformed number stops startup.
+Set variables in `.env` as `UNIDROID_<SECTION>_<KEY>`. Defaults apply to anything unset.
 
-| Variable | Default | Meaning |
+| Variable | Default | Description |
 |---|---|---|
-| `UNIDROID_WORK_DIR` | `/var/lib/unidroid-validator` | jobs, cache, outbox. Compose mounts it at the same path |
-| `UNIDROID_API_KEY` | none | Unidroid API key (needed in `full` mode) |
-| `UNIDROID_CHAIN_NETUID` | none (required) | the subnet the platform serves |
-| `UNIDROID_WALLET_NAME`, `UNIDROID_WALLET_HOTKEY` | `default` | wallet in `~/.bittensor/wallets` |
+| `UNIDROID_API_KEY` | none | Unidroid API key (`full` mode) |
+| `UNIDROID_CHAIN_NETUID` | none | Subnet netuid (required) |
+| `UNIDROID_WALLET_NAME`, `UNIDROID_WALLET_HOTKEY` | `default` | Wallet in `~/.bittensor/wallets` |
+| `UNIDROID_WORK_DIR` | `/var/lib/unidroid-validator` | Jobs, cache, outbox |
 | `UNIDROID_MODE` | `full` | `weights` sets weights only |
-| `UNIDROID_API_URL`, `UNIDROID_API_TIMEOUT_S` | `https://api.unidroid.ai`, `60` | |
-| `UNIDROID_CHAIN_NETWORK` | `finney` | |
-| `UNIDROID_POLLING_INTERVAL_S`, `UNIDROID_POLLING_JOBS_LIMIT` | `60`, `5` | |
-| `UNIDROID_WEIGHTS_INTERVAL_S` | `1800` | |
-| `UNIDROID_RUNTIME_GPUS` | `all` | for several devices write `"device=0,1"` with the quotes |
-| `UNIDROID_RUNTIME_MAX_WEIGHTS_GB`, `UNIDROID_RUNTIME_MIN_FREE_GB`, `UNIDROID_RUNTIME_FETCH_ATTEMPTS` | `100`, `200`, `4` | |
-| `UNIDROID_RUNTIME_HOST_WORK_DIR` | unset | only when the process path and the Docker host path differ; not with the Compose mount |
-| `UNIDROID_BRAIN_IMAGE_PATTERN`, `_MEMORY`, `_PIDS_LIMIT`, `_REPLICAS`, `_CHECK_TIMEOUT_S`, `_PULL_TIMEOUT_S` | digest-pinned `ghcr.io/unidroid-ai/brain`, `64g`, `4096`, `1`, `900`, `3600` | |
-| `UNIDROID_SANDBOX_IMAGE_PATTERN`, `_MEMORY`, `_SHM_SIZE`, `_PIDS_LIMIT`, `_NETWORK`, `_PULL_TIMEOUT_S` | digest-pinned `ghcr.io/unidroid-ai/sandbox-<engine>`, `32g`, `8g`, `4096`, `none`, `7200` | |
-| `UNIDROID_REPOS_ALLOWED_ORGS` | any | comma-separated GitHub organisations a challenge may name |
-| `UNIDROID_PINS_EVAL_TIMEOUT_S` | `7200` | |
+| `UNIDROID_CHAIN_NETWORK` | `finney` | Bittensor network |
+| `UNIDROID_RUNTIME_GPUS` | `all` | e.g. `"device=0,1"` |
+| `UNIDROID_REPOS_ALLOWED_ORGS` | any | Allowed GitHub orgs, comma-separated |
 
-Commands (`unidroid-validator`, or `docker compose run --rm validator …`):
+See `.env.example` for the full list.
 
-| Command | What it does |
+## Related repositories
+
+| Repository | Role |
 |---|---|
-| `check` | Validates the config, that the platform serves `chain.netuid`, Docker and git. Changes nothing else. |
-| `run` | Evaluates jobs and sets weights (`mode: full`), or sets weights only (`mode: weights`). |
-| `weights` | Prints the weight vector from the live targets and metagraph. Add `--apply` to set it. |
-
-## Layout
-
-```
-src/unidroid_subnet/
-  __main__.py     CLI: check / run / weights
-  protocol.py     canonical JSON, SS58, sr25519 verification, manifest/weights hashes, payloads (PROTOCOL.md)
-  errors.py       Failed, Unavailable, Deferred, PinError, TransientFetch, secret/path sanitizer
-  config.py       validator settings from the UNIDROID_* environment
-  models.py       Job, EvalView, Outcome, engine-agnostic build_results, environment_attestation
-  yaml_min.py     minimal agent.yaml parser, identical to brain-comm
-  clients/        talks to the outside world
-    api.py          HTTP client, hotkey request signing, parallel HTTP Range downloads with URL refresh
-    hf.py           injectable HfClient with manifest_hash precheck and isolated per-job download cache
-    chain.py        Bittensor wallet hotkey signer, metagraph, and weight-setting client
-  storage/        local files and durable state
-    archive.py      single-pass safe ZIP inspection and extraction for miner bundles and benchmarks
-    caches.py       private-evicting BenchmarkCache and shallow commit-pinned RepoCache with LRU pruning
-    outbox.py       durable Outbox with stale-pin/config eviction and bounded backoff entries
-  engine/         the evaluation pipeline
-    submission.py   miner signature verification, agent.yaml + weights verification, 11-key attestation
-    runtime.py      Docker CLI wrapper and isolated two-container BrainRuntime
-    validator.py    JobRunner and Validator polling/posting/weights loops
-docker/           the validator image
-tests/            shared protocol_vectors.json and unit/integration test suite
-```
+| [brain-comm](https://github.com/Unidroid-AI/brain-comm) | Link between a submission and the simulator |
+| [brain-images](https://github.com/Unidroid-AI/brain-images) | Brain images, one per model family |
+| [unidroid-sandbox](https://github.com/Unidroid-AI/unidroid-sandbox) | Evaluation sandbox images |
+| [isaac-eval](https://github.com/Unidroid-AI/isaac-eval) | Isaac Lab evaluation harness |
+| [unidroid-cli](https://github.com/Unidroid-AI/unidroid-cli) | `udcli` for miners and validators |
 
 ## Development
 
@@ -120,4 +112,4 @@ pytest
 
 ## License
 
-BSD-3-Clause.
+[BSD-3-Clause](LICENSE)
