@@ -21,6 +21,7 @@ from pathlib import Path
 
 from unidroid_subnet.config import Config
 from unidroid_subnet.errors import Deferred, Failed, PinError, sanitize
+from unidroid_subnet.joblog import JobLog
 from unidroid_subnet.models import (  # noqa: F401 - re-exported for callers/tests
     DEFAULT_CONNECT_WAIT_S,
     MAX_CONNECT_WAIT_S,
@@ -141,6 +142,9 @@ RESULT_FILES = ("evaluation_result.json", "results.json")
 RESULT_FILE = RESULT_FILES[0]
 STATUS_FILE = "sandbox_status.json"
 SANDBOX_GRACE_S = 300
+BRAIN_LOG_LINES = 3000  # of the brain's own output kept in the job log
+SANDBOX_LOG_LINES = 5000
+SANDBOX_SECTION_LIMIT = 80_000
 _DOCKER_FAILED = (125, 126, 127)
 
 
@@ -255,6 +259,7 @@ class EvalInputs:
     evaluator: Path
     benchmark: Path
     sandbox_image: str
+    log: JobLog | None = None  # the job's full log; container output is recorded here when given
 
 
 def _open_dir(path: Path) -> Path:
@@ -368,9 +373,12 @@ class BrainRuntime:
         try:
             result = self.docker.run(cmd, timeout=self.cfg.brain.check_timeout_s)
         except DockerTimeout as exc:
+            self._note(inp, f"brain-comm check did not finish in {self.cfg.brain.check_timeout_s} s (deferred)")
             raise Deferred("brain-comm check did not finish in time") from exc
         except DockerError as exc:
+            self._note(inp, f"brain-comm check could not run: {exc}")
             raise Deferred(str(exc)) from exc
+        self._section(inp, f"brain-comm check (exit {result.returncode})", result.stdout + result.stderr)
         if result.returncode == 0:
             return
         if result.returncode in _DOCKER_FAILED:
@@ -397,9 +405,12 @@ class BrainRuntime:
         try:
             result = self.docker.run(cmd, timeout=120)
         except DockerError as exc:
+            self._note(inp, f"the brain container could not be started: {exc}")
             raise Deferred(str(exc)) from exc
         if result.returncode != 0:
+            self._section(inp, f"docker run of the brain (exit {result.returncode})", result.stdout + result.stderr)
             raise Deferred(f"the brain container could not start: {sanitize(result.stderr or result.stdout, limit=300)}")
+        self._note(inp, "the brain container started")
 
     @staticmethod
     def _is_socket(path: Path) -> bool:
@@ -449,10 +460,15 @@ class BrainRuntime:
         try:
             result = self.docker.run(cmd, timeout=self.cfg.pins.eval_timeout_s + SANDBOX_GRACE_S)
         except DockerTimeout:
+            self._note(inp, f"the sandbox did not finish in {self.cfg.pins.eval_timeout_s + SANDBOX_GRACE_S} s")
+            self._section(inp, "sandbox output until the timeout", self._container_logs(name, SANDBOX_LOG_LINES))
             self.docker.remove(name)
             return True
         except DockerError as exc:
+            self._note(inp, f"the sandbox could not be run: {exc}")
             raise Deferred(str(exc)) from exc
+        self._section(inp, f"sandbox output (exit {result.returncode})", result.stdout + result.stderr,
+                      limit=SANDBOX_SECTION_LIMIT)
         if result.returncode in _DOCKER_FAILED and _find_result_file(out_dir) is None:
             raise Deferred(f"docker could not run the sandbox (exit {result.returncode})")
         return False
@@ -491,17 +507,56 @@ class BrainRuntime:
         (config_dir / "eval.yaml").chmod(0o644)
         make_readable(inp.submission)
         try:
+            self._note(inp, "stage: brain-comm check")
             self._check(inp, cache_dir)
+            self._note(inp, "stage: start the brain")
             self._start_brain(brain_name, inp, sockets, cache_dir)
             self._wait_for_sockets(brain_name, sockets, inp.view)
+            self._note(inp, "the brain serves its socket; stage: run the sandbox")
             timed_out = self._run_sandbox(sandbox_name, inp, sockets, config_dir, out_dir)
             result = _find_result_file(out_dir)
             if result is not None:
+                self._note(inp, f"the sandbox wrote {result.name} ({result.stat().st_size} bytes)")
                 return result
             raise self._no_result(brain_name, out_dir, timed_out)
         finally:
+            self._record_end(inp, brain_name, out_dir)
             self.docker.remove(sandbox_name)
             self.docker.remove(brain_name)
+
+    # ---- the job's full log (admins read it). Recording never raises: it must not hide the real outcome.
+
+    @staticmethod
+    def _note(inp: EvalInputs, text: str) -> None:
+        if inp.log is not None:
+            inp.log.note(text)
+
+    @staticmethod
+    def _section(inp: EvalInputs, title: str, text: str, *, limit: int | None = None) -> None:
+        if inp.log is not None:
+            inp.log.section(title, text, **({} if limit is None else {"limit": limit}))
+
+    def _container_logs(self, name: str, lines: int) -> str:
+        try:
+            return self.docker.logs(name, lines)
+        except DockerError as exc:
+            return f"(could not read the container logs: {exc})"
+
+    def _record_end(self, inp: EvalInputs, brain_name: str, out_dir: Path) -> None:
+        """Before the containers are removed: the brain's own output and how both ended."""
+        if inp.log is None:
+            return
+        try:
+            state = self.docker.state(brain_name)
+            inp.log.note(f"brain container at the end: {state if state is not None else 'not found'}")
+            inp.log.section("brain container logs", self._container_logs(brain_name, BRAIN_LOG_LINES))
+            files = sorted(p.name for p in out_dir.iterdir()) if out_dir.is_dir() else []
+            inp.log.note(f"files in the sandbox output directory: {', '.join(files) or '(none)'}")
+            status = out_dir / STATUS_FILE
+            if status.is_file():
+                inp.log.section(STATUS_FILE, status.read_text(encoding="utf-8", errors="replace"), limit=8_000)
+        except Exception as exc:  # recording must not hide how the job really ended
+            inp.log.note(f"could not record the end of the job: {type(exc).__name__}")
 
     def _no_result(self, brain_name: str, out_dir: Path, timed_out: bool) -> Exception:
         status: dict[str, object] = {}

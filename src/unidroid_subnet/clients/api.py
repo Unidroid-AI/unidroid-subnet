@@ -168,6 +168,7 @@ class Api:
         error: str | None,
         *,
         attestation: dict[str, str] | None = None,
+        log: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"payload": payload, "signature": signature}
         if results is not None:
@@ -176,6 +177,8 @@ class Api:
             body["attestation"] = attestation
         if error:
             body["error"] = error
+        if log:
+            body["log"] = log
         return self.request("POST", "/v1/validator/results", body=body)
 
     def weight_targets(self) -> dict[str, Any]:

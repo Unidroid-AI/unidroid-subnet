@@ -28,7 +28,8 @@ ERROR_LIMIT = 900  # the platform keeps the first 1000 characters
 REDACTED = "[redacted]"
 
 _HF_TOKEN = re.compile(r"\bhf_[A-Za-z0-9]{16,}\b")
-_BEARER = re.compile(r"(?i)\b(bearer|authorization:?)\s+\S+")
+# "Authorization: Bearer <token>", "Authorization <token>" and "Bearer <token>": the whole credential goes.
+_BEARER = re.compile(r"(?i)\b(?:authorization:?\s+(?:bearer\s+)?|bearer\s+)\S+")
 _URL_QUERY = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]+")
 # The benchmark download path carries a one-time token: /v1/_envhub/<token>
 _ENVHUB_TOKEN = re.compile(r"(/v1/_envhub/)[^\s/?'\"]+")
@@ -89,3 +90,22 @@ def sanitize(text: object, *, secrets: Iterable[str] = (), paths: Iterable[str] 
         out = out.replace(path, "<work>").replace(path.replace("\\", "/"), "<work>")
     out = " ".join(out.split())
     return out[:limit]
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def sanitize_log(text: object, *, secrets: Iterable[str] = (), paths: Iterable[str] = ()) -> str:
+    """Like ``sanitize`` but keeps the lines: for the full log an admin reads. No cap; the caller bounds it."""
+    out = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    out = _ANSI.sub("", out)
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        out = out.replace(secret, REDACTED)
+    out = _HF_TOKEN.sub(REDACTED, out)
+    out = _BEARER.sub(REDACTED, out)
+    out = _URL_QUERY.sub(r"\1", out)
+    out = _ENVHUB_TOKEN.sub(r"\1" + REDACTED, out)
+    for path in sorted({p for p in paths if p}, key=len, reverse=True):
+        out = out.replace(path, "<work>").replace(path.replace("\\", "/"), "<work>")
+    return _CONTROL.sub("", out)

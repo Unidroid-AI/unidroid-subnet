@@ -402,6 +402,8 @@ class Outcome:
     results_sha256: str | None = None
     error: str | None = field(default=None)
     attestation: dict[str, str] | None = field(default=None)
+    # The validator's full log of the job (sanitized). Posted for every status; only platform admins can read it.
+    log: str | None = field(default=None)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -414,6 +416,7 @@ class Outcome:
             "results_sha256": self.results_sha256,
             "error": self.error,
             "attestation": self.attestation,
+            "log": self.log,
         }
 
     @classmethod
@@ -430,4 +433,5 @@ class Outcome:
             data.get("results_sha256"),
             data.get("error"),
             att,
+            data["log"] if isinstance(data.get("log"), str) else None,
         )

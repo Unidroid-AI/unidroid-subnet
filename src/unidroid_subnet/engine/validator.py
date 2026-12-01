@@ -39,6 +39,7 @@ from unidroid_subnet.config import Config, is_commit, normalize_repo_url
 from unidroid_subnet.engine.runtime import BrainRuntime, Docker, DockerError, EvalInputs
 from unidroid_subnet.engine.submission import prepare_submission
 from unidroid_subnet.errors import Deferred, JobFailure, PinError, TransientFetch, Unavailable, sanitize
+from unidroid_subnet.joblog import JobLog
 from unidroid_subnet.models import (  # noqa: F401 - re-exported for callers/tests
     MAX_RESULT_BYTES,
     Job,
@@ -176,7 +177,30 @@ class JobRunner:
         return pairs[0], pairs[1]
 
     def run(self, job: Job) -> Outcome:
-        """Evaluate one job. Returns the outcome to post. Raises ``Deferred`` when nothing should be posted."""
+        """Evaluate one job. Returns the outcome to post. Raises ``Deferred`` when nothing should be posted.
+
+        Whatever the outcome (scored, failed or unavailable), it carries the job's full log for the platform's
+        admins. A deferred job posts nothing; its log lines stay in this validator's own log.
+        """
+        jl = JobLog(secrets=self._secrets(job), paths=self._paths())
+        jl.note(
+            f"job {job.job_id}: challenge {job.challenge_id}, phase {job.phase}, hotkey {job.hotkey}, "
+            f"submission {job.hf_repo}@{job.commit_sha}"
+        )
+        jl.note(
+            f"pins: task {job.task_repo}@{job.task_commit}, eval {job.eval_repo}@{job.eval_commit}, "
+            f"sandbox {job.sandbox_image}, brain {job.brain.image}, config_sha256 {job.config_sha256}"
+        )
+        with jl.capture():
+            try:
+                outcome = self._run(job, jl)
+            except TransientFetch as exc:
+                exc.joblog = jl  # type: ignore[attr-defined] - lets the last retry post `unavailable` with its log
+                raise
+        outcome.log = jl.text()
+        return outcome
+
+    def _run(self, job: Job, jl: JobLog) -> Outcome:
         task_pin, eval_pin = self._pins(job)
         view = parse_eval_config(job.eval_config)
         benchmark = next((b for b in job.benchmarks if b.benchmark_id == view.benchmark_env_id), None)
@@ -185,6 +209,7 @@ class JobRunner:
                 f"job {job.job_id}: benchmark_env_id '{view.benchmark_env_id}' is not among the job's benchmarks"
             )
         self._check_disk()
+        jl.note("stage: pins and disk checked; preparing task, evaluator, benchmark and images")
 
         task, evaluator = self.repos.for_job(task_pin, eval_pin)
         if hasattr(self.repos, "prune_lru"):
@@ -204,10 +229,13 @@ class JobRunner:
         full_att = dict(env_att)
         try:
             job = self._grant(job)
+            jl.add_secrets(self._secrets(job))  # the miner's read token and the bundle link arrive with the grant
+            jl.note("stage: download and verify the submission")
             prepared = prepare_submission(
                 job, job_dir, self.api, max_weights_gb=self.cfg.runtime.max_weights_gb, hf=self.hf
             )
             full_att.update(prepared.attestation)
+            jl.note("the submission is verified; stage: evaluate")
             evaluation_file = self.runtime.evaluate(
                 EvalInputs(
                     label=label,
@@ -220,6 +248,7 @@ class JobRunner:
                     evaluator=evaluator,
                     benchmark=benchmark_dir,
                     sandbox_image=job.sandbox_image,
+                    log=jl,
                 )
             )
             evaluation = load_evaluation(evaluation_file)
@@ -230,12 +259,15 @@ class JobRunner:
                 evaluator_version=job.eval_commit[:12] or evaluator.name[:12],
             )
         except JobFailure as failure:
-            return self._refuse(job, failure, full_att)
+            outcome = self._refuse(job, failure, full_att)
+            jl.note(f"{outcome.status}: {outcome.error}")
+            return outcome
         except DockerError as exc:
             raise Deferred(str(exc)) from exc
         finally:
             self.runtime.remove_tree(job_dir)
         log.info("job %s: scored %.6f", job.job_id, score)
+        jl.note(f"scored {score:.6f}")
         return Outcome(
             job.submission_id,
             job.challenge_id,
@@ -347,6 +379,8 @@ class Validator:
         post_kwargs: dict[str, Any] = {}
         if not scored and outcome.attestation and _supports_kwarg(self.api.post_result, "attestation"):
             post_kwargs["attestation"] = outcome.attestation
+        if outcome.log and _supports_kwarg(self.api.post_result, "log"):
+            post_kwargs["log"] = outcome.log  # every status: admins read it to see what happened
         try:
             self.api.post_result(
                 payload,
@@ -457,6 +491,10 @@ class Validator:
                 error=failure.reason,
                 attestation=environment_attestation(job) or None,
             )
+            held = getattr(exc, "joblog", None)
+            if held is not None:
+                held.note(f"giving up after {attempts} tries: {failure.reason}")
+                outcome.log = held.text()
         except Deferred as exc:
             self._defer(job, exc.reason, exc.retry_after_s)
             return True

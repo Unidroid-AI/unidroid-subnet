@@ -96,6 +96,10 @@ is what keeps that input coming.
 
 Miners are blamed only for what their submission causes.
 
+Every posted result, scored or not, also carries the validator's full log of the job (stages, the `brain-comm check`
+output, the brain's and the sandbox's own output). Platform admins can open it from the evaluation views; miners and
+the public cannot. Tokens, signed links and host paths are removed before it leaves the validator.
+
 ## Run a validator
 
 Requires Linux, Docker (and the NVIDIA container toolkit for GPUs), and a registered validator hotkey.
