@@ -23,12 +23,16 @@ from unidroid_subnet import protocol
 from unidroid_subnet.clients.api import Api, ApiError, Signer, sign_result
 from unidroid_subnet.clients.chain import (
     BURN_UID,
+    DATASET_RESERVE_MAX,
+    DATASET_RESERVE_MIN,
     Chain,
     ChainError,
     RateLimited,
     TargetsError,
     compute_weights,
+    dataset_lane_for,
     describe,
+    describe_lane,
     parse_targets,
 )
 from unidroid_subnet.config import Config, is_commit, normalize_repo_url
@@ -499,7 +503,12 @@ class Validator:
             where = f"uid {uid}" if uid is not None else "NOT in metagraph"
             note = "" if place.published else " (unpublished: share burns)"
             log.info("  podium #%d: %s share=%.4f -> %s%s", place.place, place.hotkey, place.share, where, note)
-        vector = compute_weights(targets, uids)
+        lane = dataset_lane_for(self.cfg.network, self.cfg.dataset_reserve)
+        if lane is not None and lane.reserve != self.cfg.dataset_reserve:
+            log.warning("weights.dataset_reserve %.2f is outside %.2f-%.2f; using %.2f",
+                        self.cfg.dataset_reserve, DATASET_RESERVE_MIN, DATASET_RESERVE_MAX, lane.reserve)
+        vector = compute_weights(targets, uids, lane=lane)
+        log.info(describe_lane(lane, uids, vector))
         if set(vector) <= {BURN_UID}:
             log.warning("nothing to reward (no leader or published podium hotkey is in the metagraph): "
                         "100%% of the weight goes to burn uid %d", BURN_UID)

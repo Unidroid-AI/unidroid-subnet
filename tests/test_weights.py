@@ -121,3 +121,87 @@ def test_published_must_be_exactly_true():
 def test_describe_lists_the_biggest_first_and_truncates():
     text = weights.describe({i: (20 - i) / 210 for i in range(20)})
     assert text.startswith("uid 0:") and text.endswith("(+8 more)")
+
+
+# ---------------------------------------------------------------- the dataset lane
+
+VAULT = "VAULT"
+VUIDS = {**UIDS, VAULT: 9}
+
+
+def lane(reserve=0.6, vault=VAULT):
+    return weights.DatasetLane(vault, reserve)
+
+
+def test_the_reserve_goes_to_the_vault_and_the_challenge_lane_gets_the_rest():
+    t = targets(0.01, ["L1"], [("P1", 0.5, True), ("P2", 0.5, True)])
+    # vault 0.6, leader 0.01, podium pool 0.4 - 0.01 = 0.39
+    close(compute_weights(t, VUIDS, lane=lane()), {9: 0.6, 1: 0.01, 3: 0.195, 4: 0.195})
+
+
+def test_the_leader_bonus_stays_an_absolute_share_and_comes_out_of_the_challenge_lane():
+    t = targets(0.01, ["L1", "L2"], [("P1", 1.0, True)])
+    result = compute_weights(t, VUIDS, lane=lane())
+    assert math.isclose(result[1], 0.01, abs_tol=1e-12) and math.isclose(result[2], 0.01, abs_tol=1e-12)
+    assert math.isclose(result[9], 0.6, abs_tol=1e-12)
+    assert math.isclose(result[3], 0.4 - 0.02, abs_tol=1e-12)
+    assert math.isclose(sum(result.values()), 1.0, abs_tol=1e-12)
+
+
+def test_with_no_targets_the_vault_still_gets_its_reserve_and_the_rest_burns():
+    close(compute_weights(parse_targets({}), VUIDS, lane=lane()), {9: 0.6, 0: 0.4})
+
+
+def test_many_leaders_cannot_take_more_than_the_challenge_lane():
+    t = targets(0.2, ["L1", "L2", "L1", "L2"], [("P1", 1.0, True)])
+    result = compute_weights(t, VUIDS, lane=lane(0.7))
+    # 4 x 0.2 = 0.8 wanted, 0.3 available: scaled to 0.075 each, podium pool 0
+    close(result, {9: 0.7, 1: 0.15, 2: 0.15})
+
+
+def test_a_vault_that_is_not_in_the_metagraph_burns_its_share():
+    t = targets(0.0, [], [("P1", 1.0, True)])
+    close(compute_weights(t, UIDS, lane=lane()), {3: 0.4, 0: 0.6})
+
+
+def test_the_vault_in_two_roles_is_summed():
+    t = targets(0.0, [], [(VAULT, 1.0, True)])
+    close(compute_weights(t, VUIDS, lane=lane()), {9: 1.0})
+
+
+@pytest.mark.parametrize("asked, used", [(0.0, 0.5), (0.49, 0.5), (0.5, 0.5), (0.6, 0.6), (0.7, 0.7), (0.99, 0.7)])
+def test_the_reserve_is_clamped_to_fifty_to_seventy_percent(asked, used):
+    close(compute_weights(parse_targets({}), VUIDS, lane=lane(asked)), {9: used, 0: 1 - used})
+    assert weights.clamp_reserve(asked) == used
+
+
+def test_a_non_finite_reserve_is_the_default():
+    assert weights.clamp_reserve(float("nan")) == weights.DATASET_RESERVE_DEFAULT
+
+
+def test_the_burn_uid_takes_the_unallocated_share_with_a_lane():
+    close(compute_weights(parse_targets({}), VUIDS, burn_uid=7, lane=lane()), {9: 0.6, 7: 0.4})
+
+
+def test_no_lane_is_the_old_rule():
+    t = targets(0.1, ["L1"], [("P1", 1.0, True)])
+    assert compute_weights(t, VUIDS) == compute_weights(t, VUIDS, lane=None)
+    close(compute_weights(t, VUIDS), {1: 0.1, 3: 0.9})
+
+
+def test_a_network_with_no_pinned_vault_has_no_lane():
+    assert weights.dataset_lane_for("finney", 0.6, vaults={}) is None
+    assert weights.dataset_lane_for("finney", 0.6, vaults={"finney": " "}) is None
+
+
+def test_the_lane_for_a_pinned_network_clamps_the_reserve():
+    found = weights.dataset_lane_for("finney", 0.9, vaults={"finney": VAULT})
+    assert found == weights.DatasetLane(VAULT, 0.7)
+    assert weights.dataset_lane_for("test", 0.6, vaults={"finney": VAULT}) is None
+
+
+def test_describe_lane_says_what_happens():
+    assert "off" in weights.describe_lane(None, VUIDS, {})
+    vector = compute_weights(parse_targets({}), VUIDS, lane=lane())
+    assert "uid 9" in weights.describe_lane(lane(), VUIDS, vector) and "60%" in weights.describe_lane(lane(), VUIDS, vector)
+    assert "NOT in the metagraph" in weights.describe_lane(lane(), UIDS, {0: 1.0})

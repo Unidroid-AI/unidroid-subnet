@@ -381,6 +381,17 @@ def test_weights_are_computed_from_the_targets_and_the_metagraph(rig):
     assert vector == pytest.approx({1: 0.1, 2: 0.9}) and rig.chain.set == [vector]
 
 
+def test_a_pinned_vault_gets_the_dataset_reserve_on_chain(rig, monkeypatch):
+    from unidroid_subnet.clients import chain as chain_module
+
+    monkeypatch.setitem(chain_module.VAULT_HOTKEYS, rig.cfg.network, "5Vault")
+    rig.chain.uids["5Vault"] = 7
+    rig.api.targets_response = targets()
+    vector = rig.validator.weights_once()
+    # reserve 0.6 to the vault; the challenge lane holds 0.4: leader 0.1 (absolute), podium pool 0.3
+    assert vector == pytest.approx({7: 0.6, 1: 0.1, 2: 0.3}) and rig.chain.set == [vector]
+
+
 def test_nothing_to_reward_burns(rig):
     rig.api.targets_response = {}
     assert rig.validator.weights_once() == {0: 1.0}

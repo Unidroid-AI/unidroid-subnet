@@ -12,13 +12,20 @@ raises on failure.
 ``parse_targets`` and ``compute_weights`` are pure. The metagraph is passed in as a hotkey-to-UID map, so the
 arithmetic needs no chain:
 
-    1. ``+leader_share`` to each leader hotkey present in the metagraph.
-    2. ``remainder = 1 - leader_share * (number of leaders counted)``.
+    0. Dataset lane (when one is pinned for the network): ``reserve`` R, clamped to [0.50, 0.70], goes to the
+       pinned vault hotkey. The challenge lane is ``1 - R``. If the vault is not in the metagraph its share
+       burns (step 4), so a deregistered vault can never misdirect weight. What the vault does with what it
+       receives (payouts to dataset contributors) is not part of the weights.
+    1. ``+leader_share`` (an absolute share of miner emission) to each leader hotkey present in the metagraph.
+       The leaders' total is part of the challenge lane and never exceeds it.
+    2. ``remainder = (1 - R) - leader_share * (number of leaders counted)``, floored at 0.
     3. Podium entries with ``published == false`` get nothing (their share burns). A published entry whose
        hotkey is not in the metagraph loses its share, which goes proportionally to the published entries that
        are present: each gets ``remainder * share * scale``, with
        ``scale = (sum of published shares) / (sum of present published shares)``.
     4. Whatever is left goes to UID 0 (burn). Weights for the same UID are summed.
+
+Without a dataset lane ``R`` is 0 and steps 1 to 4 are the rules of PROTOCOL.md section 9 as before.
 """
 
 from __future__ import annotations
@@ -232,7 +239,43 @@ def parse_targets(data: object) -> Targets:
     return Targets(leader_share, leaders, challenge_id, podium)
 
 
-def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int = BURN_UID) -> dict[int, float]:
+# The dataset lane. The reserve is a share of miner emission, bounded here so that nothing the platform sends
+# can move it. The vault hotkey is pinned per network: every validator must weight the same hotkey, and a
+# hotkey (not a UID) is pinned because UIDs are recycled.
+DATASET_RESERVE_MIN = 0.50
+DATASET_RESERVE_MAX = 0.70
+DATASET_RESERVE_DEFAULT = 0.60
+
+# Network name (``chain.network``) to the SS58 hotkey of the dataset vault: a plain miner hotkey whose coldkey is
+# NOT the subnet owner's (the chain withholds incentive paid to an owner's hotkeys). A network with no entry has
+# no dataset lane, so nothing is reserved or burned for it. Set the production entry before enabling the lane.
+VAULT_HOTKEYS: dict[str, str] = {"Vault A": "5Egvzoz2rGwaYBrU6MrdMvPESZbAhfm5dVQUQLwbMJXoaDP1"}
+
+
+@dataclass(frozen=True)
+class DatasetLane:
+    """The share of miner emission reserved for dataset generation and the hotkey that receives it."""
+
+    vault_hotkey: str
+    reserve: float = DATASET_RESERVE_DEFAULT
+
+
+def clamp_reserve(value: float) -> float:
+    """``value`` limited to [DATASET_RESERVE_MIN, DATASET_RESERVE_MAX]. A non-finite value is the default."""
+    if not math.isfinite(value):
+        return DATASET_RESERVE_DEFAULT
+    return min(DATASET_RESERVE_MAX, max(DATASET_RESERVE_MIN, float(value)))
+
+
+def dataset_lane_for(network: str, reserve: float = DATASET_RESERVE_DEFAULT,
+                     vaults: Mapping[str, str] | None = None) -> DatasetLane | None:
+    """The lane for ``network``, or ``None`` when no vault is pinned for it. ``reserve`` is clamped."""
+    vault = (VAULT_HOTKEYS if vaults is None else vaults).get(network, "").strip()
+    return DatasetLane(vault, clamp_reserve(reserve)) if vault else None
+
+
+def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int = BURN_UID, *,
+                    lane: DatasetLane | None = None) -> dict[int, float]:
     """UID to weight, summing to 1. UID ``burn_uid`` takes everything not allocated."""
     weights: dict[int, float] = {}
 
@@ -240,14 +283,21 @@ def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int =
         if amount > 0:
             weights[uid] = weights.get(uid, 0.0) + amount
 
-    counted = 0
-    for leader in targets.leaders:
-        uid = uid_of.get(leader.hotkey)
-        if uid is None:
-            continue
-        counted += 1
-        add(uid, targets.leader_share)
-    remainder = max(0.0, 1.0 - targets.leader_share * counted)
+    reserve = 0.0
+    if lane is not None:
+        reserve = clamp_reserve(lane.reserve)
+        vault_uid = uid_of.get(lane.vault_hotkey)
+        if vault_uid is not None:  # a vault that is not registered gets nothing: its share burns below
+            add(vault_uid, reserve)
+    challenge = 1.0 - reserve
+
+    present_leaders = [uid for uid in (uid_of.get(leader.hotkey) for leader in targets.leaders) if uid is not None]
+    wanted = targets.leader_share * len(present_leaders)
+    # The leaders' bonus is part of the challenge lane: many leaders cannot take more than the lane holds.
+    leader_each = targets.leader_share * min(1.0, challenge / wanted) if wanted > 0 else 0.0
+    for uid in present_leaders:
+        add(uid, leader_each)
+    remainder = max(0.0, challenge - leader_each * len(present_leaders))
 
     published = [p for p in targets.podium if p.published]
     present = [p for p in published if p.hotkey in uid_of]
@@ -265,6 +315,19 @@ def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int =
     if leftover > _EPS:
         weights[burn_uid] = weights.get(burn_uid, 0.0) + leftover
     return weights
+
+
+def describe_lane(lane: DatasetLane | None, uid_of: Mapping[str, int], weights: Mapping[int, float]) -> str:
+    """One line for the log and the dry run: where the dataset lane goes and how much is left for challenges."""
+    if lane is None:
+        return "dataset lane: off (no vault hotkey is pinned for this network)"
+    reserve = clamp_reserve(lane.reserve)
+    uid = uid_of.get(lane.vault_hotkey)
+    if uid is None:
+        return (f"dataset lane: reserve {reserve:.0%} -> vault {lane.vault_hotkey} is NOT in the metagraph "
+                f"(share burns to uid {BURN_UID}); challenge lane {1 - reserve:.0%}")
+    return (f"dataset lane: reserve {reserve:.0%} -> vault {lane.vault_hotkey} (uid {uid}) "
+            f"weight {weights.get(uid, 0.0):.6f}; challenge lane {1 - reserve:.0%}")
 
 
 def describe(weights: Mapping[int, float]) -> str:

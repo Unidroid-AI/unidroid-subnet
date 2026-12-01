@@ -48,6 +48,45 @@ rewards. This repo is the validator.
 
 Separately, the validator turns platform weight targets and the metagraph into one weight vector and sets it on chain.
 
+## Weights: challenge lane and dataset lane
+
+Every validator computes the same weight vector from the platform's targets and the metagraph. Miner emission is
+split in two lanes:
+
+| Lane | Share | Goes to |
+|---|---|---|
+| Dataset | `R`, 60% by default, always clamped to 50-70% | One pinned vault hotkey (UID 1 in default) |
+| Challenge | `1 - R` | +1% to each Contest #1 leader, then the podium pool, as in [PROTOCOL.md](https://github.com/Unidroid-AI/unidroid-backend/blob/main/PROTOCOL.md) section 9 |
+
+Anything not allocated, including the dataset share when the vault is not in the metagraph, goes to UID 0 (burn). The
+leader bonus stays an absolute 1% and comes out of the challenge lane. The platform cannot change `R`, the
+vault hotkey or the bounds: they are constants in `clients/chain.py`, so a change needs a new validator release.
+A network with no pinned vault has no dataset lane. `unidroid-validator weights` prints the lane and the vector
+without setting anything.
+
+**What the vault does with the alpha.** The vault pays dataset contributors off-chain, weekly, by verified
+points.
+
+### Why a dataset lane
+
+Unidroid pays for robot brains, and a brain is only as good as the data it learns from. Challenges rank models,
+but they do not produce training data, and good robot data is the scarce input: it comes from teleoperation,
+simulation work and real hardware, all of which cost people time and money. Paying part of the emission for it
+is what keeps that input coming.
+
+- **Data needs its own reward.** A challenge pays a few winners. Contributors who record and verify datasets are a
+  different group with different costs, and a dataset sale pays one dataset after it exists. A standing share of
+  emission is what makes people collect new data before there is a buyer.
+- **It makes the challenges fairer and better.** Datasets are listed in the public catalog and open to every
+  miner, so scores reflect model quality, not who holds private data. Better public data raises the level of every
+  submission.
+- **It lasts longer than a season.** A winning model is replaced by the next one. A verified dataset keeps being
+  used by every later model and challenge.
+- **The share is significant but bounded.** The dataset lane is large enough to matter, and the challenge lane
+  keeps a meaningful share. Both are set within fixed limits in the validator.
+
+## Evaluation outcomes
+
 | Outcome | Meaning | Posted |
 |---|---|---|
 | ✅ `scored` | Valid score in `[0, 1]` | Score and attestation |
@@ -91,6 +130,7 @@ Set variables in `.env` as `UNIDROID_<SECTION>_<KEY>`. Defaults apply to anythin
 | `UNIDROID_CHAIN_NETWORK` | `finney` | Bittensor network |
 | `UNIDROID_RUNTIME_GPUS` | `all` | e.g. `"device=0,1"` |
 | `UNIDROID_REPOS_ALLOWED_ORGS` | any | Allowed GitHub orgs, comma-separated |
+| `UNIDROID_WEIGHTS_DATASET_RESERVE` | `0.60` | Dataset lane share of miner emission; clamped to 0.50-0.70 |
 
 See `.env.example` for the full list.
 

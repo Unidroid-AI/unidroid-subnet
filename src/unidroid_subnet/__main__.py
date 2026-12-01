@@ -21,7 +21,9 @@ from unidroid_subnet.clients.chain import (
     TargetsError,
     WalletError,
     compute_weights,
+    dataset_lane_for,
     describe,
+    describe_lane,
     parse_targets,
 )
 from unidroid_subnet.config import Config, ConfigError, load_config
@@ -83,10 +85,13 @@ def cmd_weights(cfg: Config, apply: bool) -> int:
     assert validator.chain is not None
     try:
         targets = parse_targets(validator.api.weight_targets())
-        vector = compute_weights(targets, validator.chain.hotkey_uids())
+        uids = validator.chain.hotkey_uids()
+        lane = dataset_lane_for(cfg.network, cfg.dataset_reserve)
+        vector = compute_weights(targets, uids, lane=lane)
     except (ApiError, TargetsError, ChainError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    print(describe_lane(lane, uids, vector))
     print(describe(vector))
     if apply:
         validator.chain.set_weights(vector)

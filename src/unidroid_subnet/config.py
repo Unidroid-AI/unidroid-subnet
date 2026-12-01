@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from unidroid_subnet.clients.chain import DATASET_RESERVE_DEFAULT
+
 MODES = ("full", "weights")
 WORK_DIR_ENV = "UNIDROID_WORK_DIR"
 DEFAULT_WORK_DIR = "/var/lib/unidroid-validator"
@@ -117,6 +119,9 @@ class Config:
     pins: Pins
     extra: dict[str, Any] = field(default_factory=dict)
     api_key: str | None = field(default=None, repr=False)  # api.key
+    # Share of miner emission for the dataset lane, as configured. The weights clamp it to 0.50-0.70, and the lane
+    # exists only on networks that have a vault hotkey pinned in clients/chain.py (VAULT_HOTKEYS).
+    dataset_reserve: float = DATASET_RESERVE_DEFAULT
 
     @property
     def cache_dir(self) -> Path:
@@ -148,6 +153,14 @@ def _number(value: object, where: str, *, minimum: float, integer: bool = False)
     if value < minimum:
         raise ConfigError(f"{where} must be at least {minimum}")
     return int(value) if integer else float(value)
+
+
+def _reserve(value: object) -> float:
+    """A fraction in [0, 1]. The weights clamp it to the allowed band, so 0.9 is read as the upper bound."""
+    number = _number(value, "weights.dataset_reserve", minimum=0.0)
+    if number > 1.0:
+        raise ConfigError("weights.dataset_reserve is a fraction of miner emission, between 0 and 1")
+    return number
 
 
 def _text(value: object, where: str) -> str:
@@ -183,7 +196,7 @@ _ENV_SETTINGS: dict[str, dict[str, type]] = {
     "wallet": {"name": str, "hotkey": str, "path": str},
     "chain": {"network": str, "netuid": int},
     "polling": {"interval_s": float, "jobs_limit": int},
-    "weights": {"interval_s": float},
+    "weights": {"interval_s": float, "dataset_reserve": float},
     "runtime": {"host_work_dir": str, "gpus": str, "max_weights_gb": float, "min_free_gb": float,
                 "fetch_attempts": int},
     "brain": {"image_pattern": str, "memory": str, "pids_limit": int, "replicas": int, "check_timeout_s": int,
@@ -228,7 +241,7 @@ def parse_config(data: object) -> Config:
     wallet = _take(top.get("wallet"), "wallet", ("name", "hotkey", "path"))
     chain = _take(top.get("chain"), "chain", ("network", "netuid"))
     polling = _take(top.get("polling"), "polling", ("interval_s", "jobs_limit"))
-    weights = _take(top.get("weights"), "weights", ("interval_s",))
+    weights = _take(top.get("weights"), "weights", ("interval_s", "dataset_reserve"))
     runtime = _take(top.get("runtime"), "runtime", ("work_dir", "host_work_dir", "gpus", "max_weights_gb",
                                                     "min_free_gb", "fetch_attempts"))
     brain = _take(top.get("brain"), "brain", ("image_pattern", "memory", "pids_limit", "replicas",
@@ -269,6 +282,7 @@ def parse_config(data: object) -> Config:
         poll_interval_s=_number(polling.get("interval_s", 60), "polling.interval_s", minimum=5),
         jobs_limit=int(_number(polling.get("jobs_limit", 5), "polling.jobs_limit", minimum=1, integer=True)),
         weights_interval_s=_number(weights.get("interval_s", 1800), "weights.interval_s", minimum=60),
+        dataset_reserve=_reserve(weights.get("dataset_reserve", DATASET_RESERVE_DEFAULT)),
         runtime=RuntimeSettings(
             work_dir=Path(_text(runtime.get("work_dir", DEFAULT_WORK_DIR), "runtime.work_dir")),
             host_work_dir=Path(_text(host_work, "runtime.host_work_dir")) if host_work else None,
