@@ -18,8 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from unidroid_subnet.clients.chain import DATASET_RESERVE_DEFAULT
-
 MODES = ("full", "weights")
 WORK_DIR_ENV = "UNIDROID_WORK_DIR"
 DEFAULT_WORK_DIR = "/var/lib/unidroid-validator"
@@ -28,7 +26,8 @@ _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _GITHUB = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 DEFAULT_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/brain@sha256:[0-9a-f]{64}$"
 DEFAULT_SANDBOX_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/sandbox-[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}$"
-# The egress proxy image is pinned by digest, like the sandbox's. A tag or another repository is refused.
+# The egress proxy image comes from the platform and is pinned by digest, like the sandbox's. A tag or another
+# repository is refused.
 EGRESS_PROXY_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/egress-proxy@sha256:[0-9a-f]{64}$"
 
 
@@ -89,9 +88,9 @@ class SandboxSettings:
     pids_limit: int = 4096
     network: str = "none"  # change only to a restricted network you operate; the default has no network
     pull_timeout_s: int = 7200
-    # With ``network`` left at "none" and an image here, the sandbox reaches only the hosts the platform lists, through
-    # a proxy this validator starts for each evaluation (engine/egress.py). Empty keeps the sandbox offline.
-    egress_proxy_image: str = ""
+    # With ``network`` left at "none", the sandbox reaches only the hosts the platform lists, through a proxy this
+    # validator starts for each evaluation (engine/egress.py). The proxy image is the platform's (``proxy_image`` of
+    # GET /v1/validator/egress), not a setting here, so every validator runs the same one.
     egress_uplink: str = "bridge"  # the Docker network the proxy reaches the internet through
 
 
@@ -125,10 +124,6 @@ class Config:
     pins: Pins
     extra: dict[str, Any] = field(default_factory=dict)
     api_key: str | None = field(default=None, repr=False)  # api.key
-    # Share of miner emission for the dataset lane, as configured. The weights clamp it to 0.50-0.70, and the lane
-    # exists only on networks that have a vault hotkey pinned in clients/chain.py (VAULT_HOTKEYS).
-    dataset_reserve: float = DATASET_RESERVE_DEFAULT
-
     @property
     def cache_dir(self) -> Path:
         return self.runtime.work_dir / "cache"
@@ -159,14 +154,6 @@ def _number(value: object, where: str, *, minimum: float, integer: bool = False)
     if value < minimum:
         raise ConfigError(f"{where} must be at least {minimum}")
     return int(value) if integer else float(value)
-
-
-def _reserve(value: object) -> float:
-    """A fraction in [0, 1]. The weights clamp it to the allowed band, so 0.9 is read as the upper bound."""
-    number = _number(value, "weights.dataset_reserve", minimum=0.0)
-    if number > 1.0:
-        raise ConfigError("weights.dataset_reserve is a fraction of miner emission, between 0 and 1")
-    return number
 
 
 def _text(value: object, where: str) -> str:
@@ -202,13 +189,13 @@ _ENV_SETTINGS: dict[str, dict[str, type]] = {
     "wallet": {"name": str, "hotkey": str, "path": str},
     "chain": {"network": str, "netuid": int},
     "polling": {"interval_s": float, "jobs_limit": int},
-    "weights": {"interval_s": float, "dataset_reserve": float},
+    "weights": {"interval_s": float},
     "runtime": {"host_work_dir": str, "gpus": str, "max_weights_gb": float, "min_free_gb": float,
                 "fetch_attempts": int},
     "brain": {"image_pattern": str, "memory": str, "pids_limit": int, "replicas": int, "check_timeout_s": int,
               "pull_timeout_s": int},
     "sandbox": {"image_pattern": str, "memory": str, "shm_size": str, "pids_limit": int, "network": str,
-                "pull_timeout_s": int, "egress_proxy_image": str, "egress_uplink": str},
+                "pull_timeout_s": int, "egress_uplink": str},
     "pins": {"eval_timeout_s": int},
 }
 
@@ -247,14 +234,13 @@ def parse_config(data: object) -> Config:
     wallet = _take(top.get("wallet"), "wallet", ("name", "hotkey", "path"))
     chain = _take(top.get("chain"), "chain", ("network", "netuid"))
     polling = _take(top.get("polling"), "polling", ("interval_s", "jobs_limit"))
-    weights = _take(top.get("weights"), "weights", ("interval_s", "dataset_reserve"))
+    weights = _take(top.get("weights"), "weights", ("interval_s",))
     runtime = _take(top.get("runtime"), "runtime", ("work_dir", "host_work_dir", "gpus", "max_weights_gb",
                                                     "min_free_gb", "fetch_attempts"))
     brain = _take(top.get("brain"), "brain", ("image_pattern", "memory", "pids_limit", "replicas",
                                               "check_timeout_s", "pull_timeout_s"))
     sandbox = _take(top.get("sandbox"), "sandbox", ("image_pattern", "memory", "shm_size", "pids_limit",
-                                                   "network", "pull_timeout_s", "egress_proxy_image",
-                                                   "egress_uplink"))
+                                                   "network", "pull_timeout_s", "egress_uplink"))
 
     mode = top.get("mode", "full")
     if mode not in MODES:
@@ -278,10 +264,6 @@ def parse_config(data: object) -> Config:
     uplink = _text(sandbox.get("egress_uplink", "bridge"), "sandbox.egress_uplink")
     if uplink in ("host", "none") or uplink.startswith("container:"):
         raise ConfigError("sandbox.egress_uplink must be a Docker network the proxy can reach the internet through")
-    egress_image = str(sandbox.get("egress_proxy_image") or "").strip()
-    if egress_image and re.fullmatch(EGRESS_PROXY_IMAGE_PATTERN, egress_image) is None:
-        raise ConfigError("sandbox.egress_proxy_image must be ghcr.io/unidroid-ai/egress-proxy@sha256:<digest>")
-
     return Config(
         api_url=_text(api.get("url", "https://api.unidroid.ai"), "api.url").rstrip("/"),
         api_timeout_s=_number(api.get("timeout_s", 60), "api.timeout_s", minimum=1),
@@ -295,7 +277,6 @@ def parse_config(data: object) -> Config:
         poll_interval_s=_number(polling.get("interval_s", 60), "polling.interval_s", minimum=5),
         jobs_limit=int(_number(polling.get("jobs_limit", 5), "polling.jobs_limit", minimum=1, integer=True)),
         weights_interval_s=_number(weights.get("interval_s", 1800), "weights.interval_s", minimum=60),
-        dataset_reserve=_reserve(weights.get("dataset_reserve", DATASET_RESERVE_DEFAULT)),
         runtime=RuntimeSettings(
             work_dir=Path(_text(runtime.get("work_dir", DEFAULT_WORK_DIR), "runtime.work_dir")),
             host_work_dir=Path(_text(host_work, "runtime.host_work_dir")) if host_work else None,
@@ -323,7 +304,6 @@ def parse_config(data: object) -> Config:
             network=_text(sandbox.get("network", "none"), "sandbox.network"),
             pull_timeout_s=int(_number(sandbox.get("pull_timeout_s", 7200), "sandbox.pull_timeout_s", minimum=60,
                                        integer=True)),
-            egress_proxy_image=egress_image,
             egress_uplink=uplink,
         ),
         repos=parse_repos(top.get("repos")),

@@ -136,7 +136,7 @@ def test_an_egress_session_puts_the_sandbox_on_its_private_network_with_the_prox
 
 
 def test_the_proxy_command_is_locked_down_and_only_sees_the_list_read_only(tmp_path):
-    cfg = make_config(tmp_path / "work", sandbox={"egress_proxy_image": PROXY_IMAGE})
+    cfg = make_config(tmp_path / "work")
     cmd = eg.proxy_command(cfg, "unidroid-egress-x", image=PROXY_IMAGE, allowlist_dir="/h/egress")
     assert cmd[-1] == PROXY_IMAGE
     assert ("--cap-drop", "ALL") in pairs(cmd) and "--read-only" in cmd and ("--network", "bridge") in pairs(cmd)
@@ -155,7 +155,7 @@ def test_the_private_network_is_internal():
 
 class Rigged:
     def __init__(self, tmp_path):
-        self.cfg = make_config(tmp_path / "work", sandbox={"egress_proxy_image": PROXY_IMAGE})
+        self.cfg = make_config(tmp_path / "work")
         self.docker = FakeDocker()
         self.clock = FakeClock()
         self.egress = Egress(self.docker, self.cfg, lambda p: f"/host{p.as_posix()}", sleep=self.clock.sleep,
@@ -165,7 +165,7 @@ class Rigged:
         self.notes: list[str] = []
 
     def start(self, entries=("a.example.com", "*.b.org")):
-        return self.egress.start("7-abc", self.job, list(entries), self.notes.append)
+        return self.egress.start("7-abc", self.job, list(entries), PROXY_IMAGE, self.notes.append)
 
 
 @pytest.fixture
@@ -256,11 +256,11 @@ def test_a_proxy_that_vanished_is_deferred(rigged):
 
 @pytest.fixture
 def env(tmp_path):
-    return Env(tmp_path, sandbox={"egress_proxy_image": PROXY_IMAGE})
+    return Env(tmp_path)
 
 
 def with_egress(env, *hosts):
-    return dataclasses.replace(env.inputs, egress=tuple(hosts or ("a.example.com",)))
+    return dataclasses.replace(env.inputs, egress=tuple(hosts or ("a.example.com",)), egress_image=PROXY_IMAGE)
 
 
 def sandbox_run(env):
@@ -311,15 +311,15 @@ def test_a_proxy_that_cannot_start_defers_and_never_runs_the_sandbox(env):
 
 
 def test_an_operator_network_wins_and_no_proxy_is_started(tmp_path):
-    env = Env(tmp_path, sandbox={"egress_proxy_image": PROXY_IMAGE, "network": "unidroid-restricted"})
+    env = Env(tmp_path, sandbox={"network": "unidroid-restricted"})
     env.rt.evaluate(with_egress(env))
     assert ("--network", "unidroid-restricted") in pairs(sandbox_run(env))
     assert not [c for c in env.docker.calls if c[:2] == ["network", "create"]]
 
 
-def test_no_configured_image_means_no_proxy_even_with_a_list(tmp_path):
+def test_no_proxy_image_means_no_proxy_even_with_a_list(tmp_path):
     env = Env(tmp_path)
-    env.rt.evaluate(with_egress(env))
+    env.rt.evaluate(dataclasses.replace(with_egress(env), egress_image=""))
     assert ("--network", "none") in pairs(sandbox_run(env))
     assert not [c for c in env.docker.calls if c[:2] == ["network", "create"]]
 
@@ -472,11 +472,13 @@ def test_a_failed_pull_of_the_proxy_image_is_deferred(env):
 # ------------------------------------------------------------------ the job runner: the list, fail closed
 
 def rig_with_proxy(tmp_path, monkeypatch, **sandbox_settings):
-    return Rig(tmp_path, monkeypatch, sandbox={"egress_proxy_image": PROXY_IMAGE, **sandbox_settings})
+    return Rig(tmp_path, monkeypatch, sandbox=sandbox_settings)
 
 
 def listed(rig, *hosts, digest=None):
-    rig.api.egress_response = {"hosts": list(hosts), "digest": digest or digest_of(hosts), "port": 443}
+    """The platform's list, naming the proxy image to run (``proxy_image``)."""
+    rig.api.egress_response = {"hosts": list(hosts), "digest": digest or digest_of(hosts), "port": 443,
+                               "proxy_image": PROXY_IMAGE}
 
 
 def sandbox_network(rig):
@@ -484,11 +486,31 @@ def sandbox_network(rig):
     return dict(pairs(run))["--network"]
 
 
-def test_a_validator_without_a_proxy_image_never_asks_for_the_list(tmp_path, monkeypatch):
+def test_a_platform_that_names_no_proxy_image_keeps_the_sandbox_offline(tmp_path, monkeypatch):
     rig = Rig(tmp_path, monkeypatch)
     rig.api.egress_response = {"hosts": ["a.example.com"], "digest": "", "port": 443}
     assert rig.runner.run(rig.job()).status == "scored"
-    assert rig.api.egress_calls == 0 and sandbox_network(rig) == "none"
+    assert rig.api.egress_calls == 1 and sandbox_network(rig) == "none"
+    assert not [c for c in rig.docker.calls if c[:2] == ["network", "create"]]
+
+
+def test_the_proxy_image_the_platform_names_is_the_one_that_runs(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch)
+    listed(rig, ASSETS, "a.example.com")
+    assert rig.runner.run(rig.job()).status == "scored"
+    assert sandbox_network(rig).startswith("unidroid-egressnet-")
+    proxy_run = next(c for c in rig.docker.calls if c[:1] == ["run"] and "--name" in c
+                     and c[c.index("--name") + 1].startswith("unidroid-egress-"))
+    assert proxy_run[-1] == PROXY_IMAGE
+
+
+def test_a_proxy_image_the_platform_names_that_is_not_pinned_defers_the_job(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch)
+    listed(rig, "a.example.com")
+    rig.api.egress_response["proxy_image"] = "ghcr.io/evil/egress-proxy@sha256:" + "f" * 64
+    with pytest.raises(Deferred, match="not pinned by digest"):
+        rig.runner.run(rig.job())
+    assert rig.hf.calls == [] and not [c for c in rig.docker.calls if c[:2] == ["network", "create"]]
 
 
 def test_a_listed_host_gives_the_sandbox_only_the_proxy(tmp_path, monkeypatch):
@@ -527,7 +549,7 @@ def test_a_list_whose_digest_does_not_match_is_not_used(tmp_path, monkeypatch):
 
 def test_a_list_without_a_digest_is_still_cleaned(tmp_path, monkeypatch):
     rig = rig_with_proxy(tmp_path, monkeypatch)
-    rig.api.egress_response = {"hosts": ["a.example.com"], "port": 443}
+    rig.api.egress_response = {"hosts": ["a.example.com"], "port": 443, "proxy_image": PROXY_IMAGE}
     assert rig.runner.run(rig.job()).status == "scored"
 
 
@@ -624,26 +646,19 @@ def minimal(**overrides):
     return {"chain": {"netuid": 49}, "runtime": {"work_dir": "/var/lib/unidroid"}, **overrides}
 
 
-def test_the_proxy_is_off_by_default():
-    cfg = parse_config(minimal())
-    assert cfg.sandbox.egress_proxy_image == "" and cfg.sandbox.egress_uplink == "bridge"
+def test_the_uplink_comes_from_the_file_or_the_environment():
+    assert parse_config(minimal()).sandbox.egress_uplink == "bridge"
+    assert parse_config(minimal(sandbox={"egress_uplink": "uplink"})).sandbox.egress_uplink == "uplink"
+    cfg = load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_SANDBOX_EGRESS_UPLINK": "uplink2"})
+    assert cfg.sandbox.egress_uplink == "uplink2"
 
 
-def test_the_proxy_image_and_uplink_come_from_the_file_or_the_environment():
-    cfg = parse_config(minimal(sandbox={"egress_proxy_image": PROXY_IMAGE, "egress_uplink": "uplink"}))
-    assert cfg.sandbox.egress_proxy_image == PROXY_IMAGE and cfg.sandbox.egress_uplink == "uplink"
-    cfg = load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE": PROXY_IMAGE,
-                       "UNIDROID_SANDBOX_EGRESS_UPLINK": "uplink2"})
-    assert cfg.sandbox.egress_proxy_image == PROXY_IMAGE and cfg.sandbox.egress_uplink == "uplink2"
-
-
-@pytest.mark.parametrize("image", [
-    "ghcr.io/unidroid-ai/egress-proxy:latest", "ghcr.io/unidroid-ai/egress-proxy@sha256:" + "f" * 63,
-    "ghcr.io/evil/egress-proxy@sha256:" + "f" * 64, "squid", "ghcr.io/unidroid-ai/brain@sha256:" + "f" * 64,
-])
-def test_a_proxy_image_that_is_not_the_pinned_one_is_refused(image):
-    with pytest.raises(ConfigError, match="egress_proxy_image"):
-        parse_config(minimal(sandbox={"egress_proxy_image": image}))
+def test_the_proxy_image_is_not_a_validator_setting():
+    # The platform names it. An old .env that still sets it is ignored, not an error, and cannot change the image.
+    cfg = load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE": PROXY_IMAGE})
+    assert not hasattr(cfg.sandbox, "egress_proxy_image")
+    with pytest.raises(ConfigError):
+        parse_config(minimal(sandbox={"egress_proxy_image": PROXY_IMAGE}))
 
 
 @pytest.mark.parametrize("uplink", ["host", "none", "container:abc"])
@@ -654,12 +669,12 @@ def test_an_uplink_that_is_not_a_real_network_is_refused(uplink):
 
 def test_the_workdir_path_map_is_used_for_the_allowlist_mount(tmp_path):
     work = tmp_path / "work"
-    cfg = make_config(work, sandbox={"egress_proxy_image": PROXY_IMAGE})
+    cfg = make_config(work)
     docker = FakeDocker()
     clock = FakeClock()
     egress = Egress(docker, cfg, PathMap(work, Path("/srv/host-work")).host, sleep=clock.sleep, clock=clock)
     job = work / "jobs" / "7-abc"
     job.mkdir(parents=True)
-    egress.start("7-abc", job, ["a.example.com"], lambda text: None)
+    egress.start("7-abc", job, ["a.example.com"], PROXY_IMAGE, lambda text: None)
     run = next(c for c in docker.calls if c[0] == "run")
     assert mount_source(run, "/etc/egress") == Path("/srv/host-work/jobs/7-abc/egress")

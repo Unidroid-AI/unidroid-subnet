@@ -12,8 +12,9 @@ raises on failure.
 ``parse_targets`` and ``compute_weights`` are pure. The metagraph is passed in as a hotkey-to-UID map, so the
 arithmetic needs no chain:
 
-    0. Dataset lane (when one is pinned for the network): ``reserve`` R, clamped to [0.50, 0.70], goes to the
-       pinned vault hotkey. The challenge lane is ``1 - R``. If the vault is not in the metagraph its share
+    0. Dataset lane (when one is pinned for the network): ``reserve`` R, the platform's ``dataset_reserve`` from the
+       targets (default 0.60 when absent), goes to the pinned vault hotkey. The challenge lane is ``1 - R``. If the
+       vault is not in the metagraph its share
        burns (step 4), so a deregistered vault can never misdirect weight. What the vault does with what it
        receives (payouts to dataset contributors) is not part of the weights.
     1. ``+leader_share`` (an absolute share of miner emission) to each leader hotkey present in the metagraph.
@@ -185,6 +186,9 @@ class Targets:
     leaders: tuple[Leader, ...]
     reward_challenge_id: str | None
     podium: tuple[Place, ...]
+    # The dataset lane's share of miner emission, as the platform set it (admin page). None: the platform sent none
+    # (an older platform), and the lane uses DATASET_RESERVE_DEFAULT. It is applied as sent.
+    dataset_reserve: float | None = None
 
 
 def _fraction(value: object, where: str) -> float:
@@ -236,15 +240,15 @@ def parse_targets(data: object) -> Targets:
                 published=item.get("published") is True,
             ))
         podium = tuple(places)
-    return Targets(leader_share, leaders, challenge_id, podium)
+    reserve = data.get("dataset_reserve")
+    return Targets(leader_share, leaders, challenge_id, podium,
+                   None if reserve is None else _fraction(reserve, "dataset_reserve"))
 
 
-# The dataset lane. The reserve is a share of miner emission, bounded here so that nothing the platform sends
-# can move it. The vault hotkey is pinned per network: every validator must weight the same hotkey, and a
-# hotkey (not a UID) is pinned because UIDs are recycled.
-DATASET_RESERVE_MIN = 0.50
-DATASET_RESERVE_MAX = 0.70
-DATASET_RESERVE_DEFAULT = 0.60
+# The dataset lane. The reserve is a share of miner emission and is the platform's to set (``dataset_reserve`` of the
+# targets); validators apply it as sent, with no band of their own. The vault hotkey is pinned per network: every
+# validator must weight the same hotkey, and a hotkey (not a UID) is pinned because UIDs are recycled.
+DATASET_RESERVE_DEFAULT = 0.60  # when the platform sends none (an older platform)
 
 # Network name (``chain.network``) to the SS58 hotkey of the dataset vault: a plain miner hotkey whose coldkey is
 # NOT the subnet owner's (the chain withholds incentive paid to an owner's hotkeys). A network with no entry has
@@ -259,19 +263,22 @@ class DatasetLane:
     vault_hotkey: str
     reserve: float = DATASET_RESERVE_DEFAULT
 
-
-def clamp_reserve(value: float) -> float:
-    """``value`` limited to [DATASET_RESERVE_MIN, DATASET_RESERVE_MAX]. A non-finite value is the default."""
-    if not math.isfinite(value):
-        return DATASET_RESERVE_DEFAULT
-    return min(DATASET_RESERVE_MAX, max(DATASET_RESERVE_MIN, float(value)))
+    def __post_init__(self) -> None:
+        # Not a policy band: just a share. ``parse_targets`` already refuses anything else from the platform.
+        if isinstance(self.reserve, bool) or not math.isfinite(self.reserve) or not 0.0 <= self.reserve <= 1.0:
+            raise ValueError("the dataset reserve must be a share between 0 and 1")
 
 
-def dataset_lane_for(network: str, reserve: float = DATASET_RESERVE_DEFAULT,
+def dataset_lane_for(network: str, reserve: float | None = None,
                      vaults: Mapping[str, str] | None = None) -> DatasetLane | None:
-    """The lane for ``network``, or ``None`` when no vault is pinned for it. ``reserve`` is clamped."""
+    """The lane for ``network``, or ``None`` when no vault is pinned for it.
+
+    ``reserve`` is the platform's ``dataset_reserve`` from the targets, used as sent (None: the default).
+    """
     vault = (VAULT_HOTKEYS if vaults is None else vaults).get(network, "").strip()
-    return DatasetLane(vault, clamp_reserve(reserve)) if vault else None
+    if not vault:
+        return None
+    return DatasetLane(vault, DATASET_RESERVE_DEFAULT if reserve is None else reserve)
 
 
 def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int = BURN_UID, *,
@@ -285,7 +292,7 @@ def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int =
 
     reserve = 0.0
     if lane is not None:
-        reserve = clamp_reserve(lane.reserve)
+        reserve = lane.reserve
         vault_uid = uid_of.get(lane.vault_hotkey)
         if vault_uid is not None:  # a vault that is not registered gets nothing: its share burns below
             add(vault_uid, reserve)
@@ -321,7 +328,7 @@ def describe_lane(lane: DatasetLane | None, uid_of: Mapping[str, int], weights: 
     """One line for the log and the dry run: where the dataset lane goes and how much is left for challenges."""
     if lane is None:
         return "dataset lane: off (no vault hotkey is pinned for this network)"
-    reserve = clamp_reserve(lane.reserve)
+    reserve = lane.reserve
     uid = uid_of.get(lane.vault_hotkey)
     if uid is None:
         return (f"dataset lane: reserve {reserve:.0%} -> vault {lane.vault_hotkey} is NOT in the metagraph "

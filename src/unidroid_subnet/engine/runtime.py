@@ -282,6 +282,8 @@ class EvalInputs:
     egress: tuple[str, ...] = ()  # hosts (the platform's allowlist) the sandbox may reach; empty means no network
     # Hosts an admin chose to ignore: still refused, but a refusal of one never defers the job.
     egress_ignored: tuple[str, ...] = ()
+    # The proxy image for this evaluation, named by the platform. Empty means no proxy, so no network.
+    egress_image: str = ""
     # Called with the ``(host, kind)`` pairs the proxy refused, to tell the platform. Best effort: it must not raise,
     # and if it does the job carries on.
     report_refused: Callable[[list[tuple[str, str]]], None] | None = None
@@ -329,7 +331,7 @@ class BrainRuntime:
     def ensure_egress_image(self, image: str) -> None:
         """The egress proxy image is present and carries the pinned digest. Anything else is the validator's problem."""
         if re.fullmatch(EGRESS_PROXY_IMAGE_PATTERN, image) is None:
-            raise PinError("sandbox.egress_proxy_image is not pinned by digest (ghcr.io/unidroid-ai/egress-proxy@sha256:...)")
+            raise PinError("the egress proxy image is not pinned by digest (ghcr.io/unidroid-ai/egress-proxy@sha256:...)")
         digest = image.split("@", 1)[-1]
         try:
             if not self.docker.image_present(image):
@@ -490,10 +492,11 @@ class BrainRuntime:
         network of their own. A proxy that cannot start defers the job; the sandbox never gets a wider network.
         """
         cfg = self.cfg.sandbox
-        if not inp.egress or not cfg.egress_proxy_image or cfg.network != "none":
+        if not inp.egress or not inp.egress_image or cfg.network != "none":
             return None
         self._note(inp, "stage: start the egress proxy")
-        return self.egress.start(inp.label, inp.job_dir, list(inp.egress), lambda text: self._note(inp, text))
+        return self.egress.start(inp.label, inp.job_dir, list(inp.egress), inp.egress_image,
+                                 lambda text: self._note(inp, text))
 
     def _egress_report(self, inp: EvalInputs, session: EgressSession | None) -> list[str]:
         """The proxy's log goes into the job log. Returns the ``host:port`` targets it refused."""

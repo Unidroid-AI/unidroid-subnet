@@ -53,16 +53,12 @@ def test_load_config_reads_the_process_environment_and_defaults_the_work_dir(mon
     assert cfg.netuid == 49 and cfg.runtime.work_dir == Path("/var/lib/unidroid-validator")
 
 
-def test_the_dataset_reserve_defaults_to_sixty_percent_and_reads_from_env():
-    assert parse_config(minimal()).dataset_reserve == 0.6
+def test_the_dataset_reserve_is_not_a_validator_setting():
+    # The platform sets it (admin page) and serves it with the weight targets, so every validator uses the same one.
     cfg = load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_WEIGHTS_DATASET_RESERVE": "0.5"})
-    assert cfg.dataset_reserve == 0.5
-
-
-@pytest.mark.parametrize("value", ["1.5", "-0.1"])
-def test_a_dataset_reserve_that_is_not_a_fraction_is_an_error(value):
+    assert not hasattr(cfg, "dataset_reserve")
     with pytest.raises(ConfigError):
-        load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_WEIGHTS_DATASET_RESERVE": value})
+        parse_config(minimal(weights={"dataset_reserve": 0.5}))
 
 
 def test_the_subnet_is_required():

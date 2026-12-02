@@ -188,8 +188,8 @@ class Egress:
         self._sleep = sleep
         self._clock = clock
 
-    def start(self, label: str, job_dir: Path, entries: list[str], note: Callable[[str], None]) -> EgressSession:
-        image = self.cfg.sandbox.egress_proxy_image
+    def start(self, label: str, job_dir: Path, entries: list[str], image: str,
+              note: Callable[[str], None]) -> EgressSession:
         network, proxy = f"{NETWORK_PREFIX}{label}", f"{PROXY_PREFIX}{label}"
         directory = job_dir / "egress"
         directory.mkdir(parents=True, exist_ok=True)

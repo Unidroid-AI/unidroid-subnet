@@ -55,12 +55,15 @@ split in two lanes:
 
 | Lane | Share | Goes to |
 |---|---|---|
-| Dataset | `R`, 60% by default, always clamped to 50-70% | One pinned vault hotkey (UID 1 in default) |
+| Dataset | `R`, set by the platform admins (60% by default), applied as sent | One pinned vault hotkey (UID 1 in default) |
 | Challenge | `1 - R` | +1% to each Contest #1 leader, then the podium pool, as in [PROTOCOL.md](https://github.com/Unidroid-AI/unidroid-backend/blob/main/PROTOCOL.md) section 9 |
 
 Anything not allocated, including the dataset share when the vault is not in the metagraph, goes to UID 0 (burn). The
-leader bonus stays an absolute 1% and comes out of the challenge lane. The platform cannot change `R`, the
-vault hotkey or the bounds: they are constants in `clients/chain.py`, so a change needs a new validator release.
+leader bonus stays an absolute 1% and comes out of the challenge lane. `R` is not a validator setting: admins set it
+on the platform (Admin, Validator settings) and every validator reads the same value from `dataset_reserve` of
+`GET /v1/weights/targets`, so none can drift. A validator applies `R` as the platform sends it (it only rejects a value
+that is not a share between 0 and 1). The vault hotkey is a constant in `clients/chain.py`, so moving it needs a new
+validator release.
 A network with no pinned vault has no dataset lane. `unidroid-validator weights` prints the lane and the vector
 without setting anything.
 
@@ -83,7 +86,7 @@ is what keeps that input coming.
 - **It lasts longer than a season.** A winning model is replaced by the next one. A verified dataset keeps being
   used by every later model and challenge.
 - **The share is significant but bounded.** The dataset lane is large enough to matter, and the challenge lane
-  keeps a meaningful share. Both are set within fixed limits in the validator.
+  keeps a meaningful share. The platform sets the split within fixed limits in the validator.
 
 ## Evaluation outcomes
 
@@ -134,23 +137,22 @@ Set variables in `.env` as `UNIDROID_<SECTION>_<KEY>`. Defaults apply to anythin
 | `UNIDROID_CHAIN_NETWORK` | `finney` | Bittensor network |
 | `UNIDROID_RUNTIME_GPUS` | `all` | e.g. `"device=0,1"` |
 | `UNIDROID_REPOS_ALLOWED_ORGS` | any | Allowed GitHub orgs, comma-separated |
-| `UNIDROID_WEIGHTS_DATASET_RESERVE` | `0.60` | Dataset lane share of miner emission; clamped to 0.50-0.70 |
-| `UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE` | none | `ghcr.io/unidroid-ai/egress-proxy@sha256:...`; lets the sandbox reach the platform's allowed hosts (below) |
 | `UNIDROID_SANDBOX_EGRESS_UPLINK` | `bridge` | Docker network the egress proxy reaches the internet through |
 
-See `.env.example` for the full list.
+See `.env.example` for the full list. For disk sizing and moving Docker/containerd data off a small root disk, see [docs/disk-space.md](docs/disk-space.md).
 
 ## Sandbox egress
 
 The sandbox has no network. Some benchmarks still load assets by URL (Isaac Lab's default ground plane is a file on
 NVIDIA's asset server). Platform admins keep a list of exact hosts (admin page, Runtime, Sandbox egress); validators read
-it from `GET /v1/validator/egress`. With `UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE` set, for each evaluation the validator
-starts a proxy ([`egress-proxy`](https://github.com/Unidroid-AI/unidroid-sandbox/tree/main/egress-proxy), Squid) and a
+it from `GET /v1/validator/egress`, together with the digest-pinned proxy image to run (`proxy_image`), so validators
+need no egress setting in `.env` and all stay on the same proxy; the platform changes it once. For each evaluation the
+validator starts a proxy ([`egress-proxy`](https://github.com/Unidroid-AI/unidroid-sandbox/tree/main/egress-proxy), Squid) and a
 private Docker network with no gateway, and runs the sandbox on that network alone, with `HTTPS_PROXY` pointing at the
 proxy. The proxy tunnels HTTPS (`CONNECT host:443`) to listed hosts, forwards plain-HTTP `GET`/`HEAD` on port 80 to them,
 and refuses everything else, including IP addresses and private ranges. The proxy and network are removed when the evaluation ends, and at startup if a crash left them.
 
-It fails closed: no proxy image, an empty list, or `UNIDROID_SANDBOX_NETWORK` set to a network of your own means the
+It fails closed: no proxy image (the platform names none), an empty list, or `UNIDROID_SANDBOX_NETWORK` set to a network of your own means the
 sandbox keeps `--network none` (or your network). If the list cannot be read, does not match its digest, or the proxy
 does not start, the job is deferred, never failed for the miner. If the sandbox ends without a result and the proxy
 refused a host, the job is deferred too; the refused host is in the job log. The validator also reports every refused

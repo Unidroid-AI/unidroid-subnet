@@ -24,8 +24,6 @@ from unidroid_subnet import protocol
 from unidroid_subnet.clients.api import Api, ApiError, Signer, sign_result
 from unidroid_subnet.clients.chain import (
     BURN_UID,
-    DATASET_RESERVE_MAX,
-    DATASET_RESERVE_MIN,
     Chain,
     ChainError,
     RateLimited,
@@ -141,21 +139,27 @@ class JobRunner:
             raise Deferred(f"job {job.job_id}: fetch failed: {exc}") from exc
         return with_grant(job, grant)
 
-    def _egress(self, jl: JobLog) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """``(hosts, ignored)``: the hosts the sandbox may reach, from the platform, and the hosts an admin chose to
-        ignore (still refused, but a refusal of one never defers a job). No hosts means no network.
+    def _egress(self, jl: JobLog) -> tuple[tuple[str, ...], tuple[str, ...], str]:
+        """``(hosts, ignored, image)``: the hosts the sandbox may reach, from the platform, the hosts an admin chose to
+        ignore (still refused, but a refusal of one never defers a job), and the proxy image to run. No hosts means
+        no network.
 
-        Off (empty) unless this validator has an egress proxy image and leaves ``sandbox.network`` at "none". A list
-        that cannot be read, or whose digest does not match, defers the job: the sandbox is never given a network
-        because the list was unavailable, and the miner is never blamed for it.
+        Off (empty) when ``sandbox.network`` is not "none", or when the platform names no proxy image (``proxy_image``
+        of the list). The image is the platform's alone, so every validator runs the same proxy with nothing to set
+        in ``.env``. A list that cannot be read, or whose digest does not match, defers the job: the sandbox is never
+        given a network because the list was unavailable, and the miner is never blamed for it.
         """
         sandbox = self.cfg.sandbox
-        if not sandbox.egress_proxy_image or sandbox.network != "none":
-            return (), ()
+        if sandbox.network != "none":
+            return (), (), ""
         try:
             data = self.api.egress()
         except ApiError as exc:
             raise Deferred(f"cannot read the sandbox egress list: {exc}", retry_after_s=300) from exc
+        image = data.get("proxy_image")
+        image = image.strip() if isinstance(image, str) else ""
+        if not image:
+            return (), (), ""
         listed = [str(h) for h in data["hosts"]]
         digest = hashlib.sha256("\n".join(sorted(listed)).encode("utf-8")).hexdigest()
         if data.get("digest") and data["digest"] != digest:
@@ -165,15 +169,15 @@ class JobRunner:
             jl.note(f"ignored {len(refused)} unsafe egress entr{'y' if len(refused) == 1 else 'ies'}: {', '.join(refused)}")
         if not entries:
             jl.note("sandbox egress: the platform lists no host, the sandbox gets no network")
-            return (), ()
-        jl.note(f"sandbox egress: {len(entries)} host(s), list digest {digest[:16]}")
-        self.runtime.ensure_egress_image(sandbox.egress_proxy_image)
+            return (), (), ""
+        jl.note(f"sandbox egress: {len(entries)} host(s), list digest {digest[:16]}, proxy image {image.split('@')[-1][:19]}")
+        self.runtime.ensure_egress_image(image)  # refuses anything but a digest-pinned ghcr.io/unidroid-ai image
         raw_ignored = data.get("ignored")
         ignored = sorted({h.strip().lower() for h in raw_ignored if isinstance(h, str) and h.strip()}) \
             if isinstance(raw_ignored, list) else []
         if ignored:
             jl.note(f"sandbox egress: {len(ignored)} ignored host(s) never defer a job: {', '.join(ignored[:20])}")
-        return tuple(entries), tuple(ignored)
+        return tuple(entries), tuple(ignored), image
 
     def _pins(self, job: Job) -> tuple[tuple[str, str], tuple[str, str]]:
         """Validate challenge pins and local allowlists. Raises ``PinError`` (a ``Deferred`` subclass)."""
@@ -257,7 +261,7 @@ class JobRunner:
         except DockerError as exc:
             raise Deferred(str(exc)) from exc
         self.runtime.check_protocols(job.sandbox_image, job.brain.image)
-        egress, egress_ignored = self._egress(jl)
+        egress, egress_ignored, egress_image = self._egress(jl)
 
         env_att = environment_attestation(job)
         label = f"{job.submission_id}-{uuid.uuid4().hex[:8]}"
@@ -288,6 +292,7 @@ class JobRunner:
                     log=jl,
                     egress=egress,
                     egress_ignored=egress_ignored,
+                    egress_image=egress_image,
                     report_refused=lambda refused: self.api.report_refused(refused, job=str(job.job_id)),
                 )
             )
@@ -585,10 +590,7 @@ class Validator:
             where = f"uid {uid}" if uid is not None else "NOT in metagraph"
             note = "" if place.published else " (unpublished: share burns)"
             log.info("  podium #%d: %s share=%.4f -> %s%s", place.place, place.hotkey, place.share, where, note)
-        lane = dataset_lane_for(self.cfg.network, self.cfg.dataset_reserve)
-        if lane is not None and lane.reserve != self.cfg.dataset_reserve:
-            log.warning("weights.dataset_reserve %.2f is outside %.2f-%.2f; using %.2f",
-                        self.cfg.dataset_reserve, DATASET_RESERVE_MIN, DATASET_RESERVE_MAX, lane.reserve)
+        lane = dataset_lane_for(self.cfg.network, targets.dataset_reserve)
         vector = compute_weights(targets, uids, lane=lane)
         log.info(describe_lane(lane, uids, vector))
         if set(vector) <= {BURN_UID}:

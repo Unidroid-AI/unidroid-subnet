@@ -98,6 +98,9 @@ def test_uid_zero_is_a_normal_miner_when_it_is_the_burn_uid_too():
         {"leader_share": True},
         {"leader_share": 1.5},
         {"leader_share": float("nan")},
+        {"dataset_reserve": "0.6"},
+        {"dataset_reserve": 1.5},
+        {"dataset_reserve": True},
         {"leaders": "x"},
         {"leaders": ["x"]},
         {"leaders": [{"hotkey": ""}]},
@@ -169,14 +172,18 @@ def test_the_vault_in_two_roles_is_summed():
     close(compute_weights(t, VUIDS, lane=lane()), {9: 1.0})
 
 
-@pytest.mark.parametrize("asked, used", [(0.0, 0.5), (0.49, 0.5), (0.5, 0.5), (0.6, 0.6), (0.7, 0.7), (0.99, 0.7)])
-def test_the_reserve_is_clamped_to_fifty_to_seventy_percent(asked, used):
-    close(compute_weights(parse_targets({}), VUIDS, lane=lane(asked)), {9: used, 0: 1 - used})
-    assert weights.clamp_reserve(asked) == used
+@pytest.mark.parametrize("asked", [0.0, 0.3, 0.49, 0.5, 0.6, 0.7, 0.8, 1.0])
+def test_the_reserve_is_applied_as_the_platform_sends_it(asked):
+    # Validators keep no band of their own: the platform's value is the share the vault gets.
+    expected = {uid: share for uid, share in {9: asked, 0: 1 - asked}.items() if share > 0}
+    close(compute_weights(parse_targets({}), VUIDS, lane=lane(asked)), expected)
+    assert weights.dataset_lane_for("finney", asked, vaults={"finney": VAULT}).reserve == asked
 
 
-def test_a_non_finite_reserve_is_the_default():
-    assert weights.clamp_reserve(float("nan")) == weights.DATASET_RESERVE_DEFAULT
+@pytest.mark.parametrize("asked", [-0.1, 1.5, float("nan"), float("inf")])
+def test_a_reserve_that_is_not_a_share_is_refused(asked):
+    with pytest.raises(ValueError):
+        weights.DatasetLane(VAULT, asked)
 
 
 def test_the_burn_uid_takes_the_unallocated_share_with_a_lane():
@@ -194,9 +201,15 @@ def test_a_network_with_no_pinned_vault_has_no_lane():
     assert weights.dataset_lane_for("finney", 0.6, vaults={"finney": " "}) is None
 
 
-def test_the_lane_for_a_pinned_network_clamps_the_reserve():
+def test_the_targets_carry_the_platforms_reserve_and_a_missing_one_is_the_default():
+    assert parse_targets({"dataset_reserve": 0.55}).dataset_reserve == 0.55
+    assert parse_targets({}).dataset_reserve is None
+    assert weights.dataset_lane_for("finney", None, vaults={"finney": VAULT}).reserve == weights.DATASET_RESERVE_DEFAULT
+
+
+def test_the_lane_exists_only_for_a_pinned_network():
     found = weights.dataset_lane_for("finney", 0.9, vaults={"finney": VAULT})
-    assert found == weights.DatasetLane(VAULT, 0.7)
+    assert found == weights.DatasetLane(VAULT, 0.9)
     assert weights.dataset_lane_for("test", 0.6, vaults={"finney": VAULT}) is None
 
 

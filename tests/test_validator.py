@@ -401,6 +401,24 @@ def test_a_pinned_vault_gets_the_dataset_reserve_on_chain(rig, monkeypatch):
     assert vector == pytest.approx({7: 0.6, 1: 0.1, 2: 0.3}) and rig.chain.set == [vector]
 
 
+def test_the_dataset_reserve_is_the_one_the_platform_sends_with_no_clamp(rig, monkeypatch):
+    from unidroid_subnet.clients import chain as chain_module
+
+    monkeypatch.setitem(chain_module.VAULT_HOTKEYS, rig.cfg.network, "5Vault")
+    rig.chain.uids["5Vault"] = 7
+    rig.api.targets_response = targets(dataset_reserve=0.5)
+    assert rig.validator.weights_once() == pytest.approx({7: 0.5, 1: 0.1, 2: 0.4})
+    rig.api.targets_response = targets(dataset_reserve=0.8)  # no band in the validator: 0.8 is 0.8
+    assert rig.validator.weights_once() == pytest.approx({7: 0.8, 1: 0.1, 2: 0.1})
+
+
+def test_a_malformed_dataset_reserve_sets_nothing(rig):
+    rig.api.targets_response = targets(dataset_reserve="0.5")
+    with pytest.raises(ChainError, match="malformed"):
+        rig.validator.weights_once()
+    assert rig.chain.set == []
+
+
 def test_nothing_to_reward_burns(rig):
     rig.api.targets_response = {}
     assert rig.validator.weights_once() == {0: 1.0}
