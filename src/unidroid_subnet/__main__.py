@@ -86,7 +86,7 @@ def cmd_weights(cfg: Config, apply: bool) -> int:
     try:
         targets = parse_targets(validator.api.weight_targets())
         uids = validator.chain.hotkey_uids()
-        lane = dataset_lane_for(cfg.network, targets.dataset_reserve)
+        lane = dataset_lane_for(cfg.network, targets.dataset_reserve, enabled=targets.dataset_lane_enabled)
         vector = compute_weights(targets, uids, lane=lane)
     except (ApiError, TargetsError, ChainError) as exc:
         print(f"error: {exc}", file=sys.stderr)

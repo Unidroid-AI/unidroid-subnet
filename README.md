@@ -64,7 +64,10 @@ on the platform (Admin, Validator settings) and every validator reads the same v
 `GET /v1/weights/targets`, so none can drift. A validator applies `R` as the platform sends it (it only rejects a value
 that is not a share between 0 and 1). The vault hotkey is a constant in `clients/chain.py`, so moving it needs a new
 validator release.
-A network with no pinned vault has no dataset lane. `unidroid-validator weights` prints the lane and the vector
+Admins can also switch the lane off (Admin, Validator settings; `dataset_lane_enabled` of the same endpoint, on by
+default and treated as on when absent). Off, `R` is not paid to the vault: it burns to UID 0 and the challenge lane
+stays `1 - R`.
+A network with no pinned vault has no dataset lane (unless the platform switches it off, which burns `R`). `unidroid-validator weights` prints the lane and the vector
 without setting anything.
 
 **What the vault does with the alpha.** The vault pays dataset contributors off-chain, weekly, by verified

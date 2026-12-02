@@ -426,6 +426,19 @@ def test_a_pinned_vault_gets_the_dataset_reserve_on_chain(rig, monkeypatch):
     assert vector == pytest.approx({7: 0.6, 1: 0.1, 2: 0.3}) and rig.chain.set == [vector]
 
 
+def test_a_switched_off_lane_burns_the_reserve_on_chain(rig, monkeypatch):
+    from unidroid_subnet.clients import chain as chain_module
+
+    monkeypatch.setitem(chain_module.VAULT_HOTKEYS, rig.cfg.network, "5Vault")
+    rig.chain.uids["5Vault"] = 7
+    rig.api.targets_response = targets(dataset_lane_enabled=False)
+    vector = rig.validator.weights_once()
+    # reserve 0.6 burns (uid 0); the challenge lane holds 0.4: leader 0.1, podium pool 0.3
+    assert vector == pytest.approx({0: 0.6, 1: 0.1, 2: 0.3}) and 7 not in vector
+    rig.api.targets_response = targets(dataset_lane_enabled=True)
+    assert rig.validator.weights_once() == pytest.approx({7: 0.6, 1: 0.1, 2: 0.3})
+
+
 def test_the_dataset_reserve_is_the_one_the_platform_sends_with_no_clamp(rig, monkeypatch):
     from unidroid_subnet.clients import chain as chain_module
 

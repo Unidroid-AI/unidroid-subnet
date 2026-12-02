@@ -16,7 +16,9 @@ arithmetic needs no chain:
        targets (default 0.60 when absent), goes to the pinned vault hotkey. The challenge lane is ``1 - R``. If the
        vault is not in the metagraph its share
        burns (step 4), so a deregistered vault can never misdirect weight. What the vault does with what it
-       receives (payouts to dataset contributors) is not part of the weights.
+       receives (payouts to dataset contributors) is not part of the weights. When the platform switches the lane
+       off (``dataset_lane_enabled`` false) R is not paid to the vault: it burns (step 4), pinned vault or not, and
+       the challenge lane stays ``1 - R``.
     1. ``+leader_share`` (an absolute share of miner emission) to each leader hotkey present in the metagraph.
        The leaders' total is part of the challenge lane and never exceeds it.
     2. ``remainder = (1 - R) - leader_share * (number of leaders counted)``, floored at 0.
@@ -189,6 +191,9 @@ class Targets:
     # The dataset lane's share of miner emission, as the platform set it (admin page). None: the platform sent none
     # (an older platform), and the lane uses DATASET_RESERVE_DEFAULT. It is applied as sent.
     dataset_reserve: float | None = None
+    # The lane's switch, as the platform set it. None: the platform sent none (an older platform): the lane is on.
+    # False: the reserve burns instead of going to the vault.
+    dataset_lane_enabled: bool | None = None
 
 
 def _fraction(value: object, where: str) -> float:
@@ -241,8 +246,11 @@ def parse_targets(data: object) -> Targets:
             ))
         podium = tuple(places)
     reserve = data.get("dataset_reserve")
+    enabled = data.get("dataset_lane_enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        raise TargetsError("dataset_lane_enabled must be true or false")
     return Targets(leader_share, leaders, challenge_id, podium,
-                   None if reserve is None else _fraction(reserve, "dataset_reserve"))
+                   None if reserve is None else _fraction(reserve, "dataset_reserve"), enabled)
 
 
 # The dataset lane. The reserve is a share of miner emission and is the platform's to set (``dataset_reserve`` of the
@@ -262,6 +270,7 @@ class DatasetLane:
 
     vault_hotkey: str
     reserve: float = DATASET_RESERVE_DEFAULT
+    enabled: bool = True  # False: the platform switched the lane off, so the reserve burns and the vault gets nothing
 
     def __post_init__(self) -> None:
         # Not a policy band: just a share. ``parse_targets`` already refuses anything else from the platform.
@@ -270,15 +279,18 @@ class DatasetLane:
 
 
 def dataset_lane_for(network: str, reserve: float | None = None,
-                     vaults: Mapping[str, str] | None = None) -> DatasetLane | None:
-    """The lane for ``network``, or ``None`` when no vault is pinned for it.
+                     vaults: Mapping[str, str] | None = None, enabled: bool | None = None) -> DatasetLane | None:
+    """The lane for ``network``, or ``None`` when no vault is pinned for it (and the platform did not switch it off).
 
     ``reserve`` is the platform's ``dataset_reserve`` from the targets, used as sent (None: the default).
+    ``enabled`` is its ``dataset_lane_enabled`` (None: on). Switched off, the lane exists only to burn the reserve:
+    it burns whether or not a vault is pinned, because the platform said so.
     """
     vault = (VAULT_HOTKEYS if vaults is None else vaults).get(network, "").strip()
-    if not vault:
+    on = enabled is not False
+    if not vault and on:
         return None
-    return DatasetLane(vault, DATASET_RESERVE_DEFAULT if reserve is None else reserve)
+    return DatasetLane(vault, DATASET_RESERVE_DEFAULT if reserve is None else reserve, on)
 
 
 def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int = BURN_UID, *,
@@ -293,8 +305,9 @@ def compute_weights(targets: Targets, uid_of: Mapping[str, int], burn_uid: int =
     reserve = 0.0
     if lane is not None:
         reserve = lane.reserve
-        vault_uid = uid_of.get(lane.vault_hotkey)
-        if vault_uid is not None:  # a vault that is not registered gets nothing: its share burns below
+        vault_uid = uid_of.get(lane.vault_hotkey) if lane.enabled else None
+        # A lane that is switched off, or a vault that is not registered, gets nothing: the reserve burns below.
+        if vault_uid is not None:
             add(vault_uid, reserve)
     challenge = 1.0 - reserve
 
@@ -329,6 +342,9 @@ def describe_lane(lane: DatasetLane | None, uid_of: Mapping[str, int], weights: 
     if lane is None:
         return "dataset lane: off (no vault hotkey is pinned for this network)"
     reserve = lane.reserve
+    if not lane.enabled:
+        return (f"dataset lane: OFF (platform switch); reserve {reserve:.0%} burns to uid {BURN_UID}, "
+                f"nothing goes to the vault; challenge lane {1 - reserve:.0%}")
     uid = uid_of.get(lane.vault_hotkey)
     if uid is None:
         return (f"dataset lane: reserve {reserve:.0%} -> vault {lane.vault_hotkey} is NOT in the metagraph "

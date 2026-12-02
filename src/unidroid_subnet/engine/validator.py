@@ -681,7 +681,7 @@ class Validator:
             where = f"uid {uid}" if uid is not None else "NOT in metagraph"
             note = "" if place.published else " (unpublished: share burns)"
             log.info("  podium #%d: %s share=%.4f -> %s%s", place.place, place.hotkey, place.share, where, note)
-        lane = dataset_lane_for(self.cfg.network, targets.dataset_reserve)
+        lane = dataset_lane_for(self.cfg.network, targets.dataset_reserve, enabled=targets.dataset_lane_enabled)
         vector = compute_weights(targets, uids, lane=lane)
         log.info(describe_lane(lane, uids, vector))
         if set(vector) <= {BURN_UID}:

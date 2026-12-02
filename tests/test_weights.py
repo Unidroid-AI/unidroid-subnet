@@ -101,6 +101,8 @@ def test_uid_zero_is_a_normal_miner_when_it_is_the_burn_uid_too():
         {"dataset_reserve": "0.6"},
         {"dataset_reserve": 1.5},
         {"dataset_reserve": True},
+        {"dataset_lane_enabled": "false"},
+        {"dataset_lane_enabled": 0},
         {"leaders": "x"},
         {"leaders": ["x"]},
         {"leaders": [{"hotkey": ""}]},
@@ -205,6 +207,32 @@ def test_the_targets_carry_the_platforms_reserve_and_a_missing_one_is_the_defaul
     assert parse_targets({"dataset_reserve": 0.55}).dataset_reserve == 0.55
     assert parse_targets({}).dataset_reserve is None
     assert weights.dataset_lane_for("finney", None, vaults={"finney": VAULT}).reserve == weights.DATASET_RESERVE_DEFAULT
+
+
+def test_the_targets_carry_the_lane_switch_and_a_missing_one_is_on():
+    assert parse_targets({"dataset_lane_enabled": False}).dataset_lane_enabled is False
+    assert parse_targets({"dataset_lane_enabled": True}).dataset_lane_enabled is True
+    assert parse_targets({}).dataset_lane_enabled is None
+    on = weights.dataset_lane_for("finney", 0.6, vaults={"finney": VAULT}, enabled=None)
+    assert on is not None and on.enabled is True
+
+
+def test_a_lane_that_is_switched_off_burns_the_reserve_and_the_vault_gets_nothing():
+    t = targets(0.01, ["L1"], [("P1", 0.5, True), ("P2", 0.5, True)])
+    off = weights.DatasetLane(VAULT, 0.6, enabled=False)
+    # reserve 0.6 burns; the challenge lane still holds 0.4: leader 0.01, podium pool 0.39
+    close(compute_weights(t, VUIDS, lane=off), {0: 0.6, 1: 0.01, 3: 0.195, 4: 0.195})
+    assert 9 not in compute_weights(t, VUIDS, lane=off)
+
+
+def test_a_switched_off_lane_burns_even_with_no_pinned_vault():
+    off = weights.dataset_lane_for("finney", 0.6, vaults={}, enabled=False)
+    assert off is not None and off.enabled is False
+    t = targets(0.0, [], [("P1", 1.0, True)])
+    close(compute_weights(t, UIDS, lane=off), {0: 0.6, 3: 0.4})
+    assert "OFF" in weights.describe_lane(off, UIDS, {}) and "burns" in weights.describe_lane(off, UIDS, {})
+    # still no lane for a network with no vault when the platform leaves it on
+    assert weights.dataset_lane_for("finney", 0.6, vaults={}, enabled=True) is None
 
 
 def test_the_lane_exists_only_for_a_pinned_network():
