@@ -17,7 +17,7 @@ from unidroid_subnet.models import Job, Outcome, environment_attestation
 
 log = logging.getLogger(__name__)
 
-BACKOFF_STEPS_S = (300, 900, 1800, 3600)
+BACKOFF_STEPS_S = (60, 120, 300, 300)  # short: polling is cheap, and a wrongly deferred job must come back soon
 ENV_ATTESTATION_KEYS = (
     "config_sha256",
     "task_commit",
@@ -31,6 +31,7 @@ ENV_ATTESTATION_KEYS = (
 class BackoffEntry:
     until: float
     attempts: int
+    fingerprint: tuple = ()  # what the platform said about the job when it was deferred; a change ends the wait
 
 
 def _outcome_attestation(outcome: Outcome) -> dict[str, str] | None:

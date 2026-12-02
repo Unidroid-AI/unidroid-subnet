@@ -87,6 +87,7 @@ class Job:
     manifest_hash: str = ""
     signature: str = field(default="", repr=False)
     config_sha256: str = ""
+    deadline: str = ""  # when the job's phase ends (ISO 8601); it moves when an admin edits the schedule
 
 
 def _str(raw: dict[str, Any], key: str, where: str = "job") -> str:
@@ -201,6 +202,7 @@ def parse_job(raw: object) -> Job:
         manifest_hash=str(raw_manifest).lower() if isinstance(raw_manifest, str) else "",
         signature=raw_sig if isinstance(raw_sig, str) else "",
         config_sha256=config_sha256,
+        deadline=str(raw.get("deadline") or ""),
     )
 
 

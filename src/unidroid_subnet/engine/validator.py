@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import json
 import logging
 import re
 import shutil
@@ -68,7 +69,23 @@ WEIGHTS_RETRY_S = 300
 WEIGHTS_RATE_LIMIT_MARGIN_S = 24.0  # two blocks past the chain's stated wait, so the retry lands after the limit
 WEIGHTS_MIN_WAIT_S = 30.0
 WEIGHTS_MAX_WAIT_S = 3600.0
+WEIGHTS_POLL_S = 60.0  # how often the public weight targets are read; weights are set when they change
 MAX_TRACKED_BACKOFFS = 512
+QUEUE_FETCH_MIN = 50  # jobs read per poll, so jobs waiting out a backoff cannot hide the ones behind them
+
+
+def job_fingerprint(job: Job) -> tuple:
+    """What the platform says about a job that an admin can change: its phase end (the schedule), eval config,
+    pins and images. A deferred job is retried at once when this differs from what it had when it was deferred."""
+    return (job.phase, job.deadline, job.config_sha256, job.task_commit, job.eval_commit, job.sandbox_image,
+            job.brain.image)
+
+
+def targets_digest(raw: object) -> str:
+    """Hash of the weight targets without ``server_time``, so only a real change (leader, podium, reward period)
+    differs between two reads."""
+    body = {k: v for k, v in raw.items() if k != "server_time"} if isinstance(raw, dict) else raw
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
 def load_evaluation(path: Path) -> dict[str, Any]:
@@ -460,7 +477,7 @@ class Validator:
         state = self._backoff.get(job.job_id)
         attempts = (state.attempts if state else 0) + 1
         delay = retry_after_s if retry_after_s is not None else BACKOFF_STEPS_S[min(attempts, len(BACKOFF_STEPS_S)) - 1]
-        self._backoff[job.job_id] = BackoffEntry(self._monotonic() + delay, attempts)
+        self._backoff[job.job_id] = BackoffEntry(self._monotonic() + delay, attempts, job_fingerprint(job))
         log.warning("job %s deferred (attempt %d, retry in %d s): %s", job.job_id, attempts, delay, reason)
 
     def _prune_tracking(self, active_ids: set[str], now: float) -> None:
@@ -475,7 +492,7 @@ class Validator:
     def poll_once(self) -> bool:
         assert self.runner is not None
         try:
-            raw_queue = self.api.queue(self.cfg.jobs_limit)
+            raw_queue = self.api.queue(max(self.cfg.jobs_limit, QUEUE_FETCH_MIN))
         except ApiError as exc:
             self.flush_outbox()
             log.warning("cannot fetch jobs: %s", exc)
@@ -502,6 +519,12 @@ class Validator:
         sync_benchmark_visibilities(self.cfg.cache_dir, active_bench_refs)
         evict_inactive_private(self.cfg.cache_dir, active_bench_shas)
         self._prune_tracking({j.job_id for j in parsed_jobs}, now)
+        for j in parsed_jobs:
+            held = self._backoff.get(j.job_id)
+            if held and held.fingerprint != job_fingerprint(j):
+                log.info("job %s changed on the platform (schedule, eval config or pins); retrying it now", j.job_id)
+                del self._backoff[j.job_id]
+                self._transient.pop(j.job_id, None)
 
         job = next(
             (
@@ -568,12 +591,19 @@ class Validator:
             if not busy:
                 self.stop.wait(self.cfg.poll_interval_s)
 
-    def weights_once(self) -> dict[int, float]:
-        assert self.chain is not None
+    def _read_targets(self) -> Any:
         try:
-            targets = parse_targets(self.api.weight_targets())
+            return self.api.weight_targets()
         except ApiError as exc:
             raise ChainError(f"cannot read weight targets: {exc}") from exc
+
+    def weights_once(self, raw: Any = None) -> dict[int, float]:
+        """Set the weights from the platform's targets (``raw``, when the caller has just read them)."""
+        assert self.chain is not None
+        if raw is None:
+            raw = self._read_targets()
+        try:
+            targets = parse_targets(raw)
         except TargetsError as exc:
             raise ChainError(f"weight targets are malformed: {exc}") from exc
         uids = self.chain.hotkey_uids()
@@ -603,25 +633,39 @@ class Validator:
         return vector
 
     def weights_loop(self) -> None:
+        """Read the public weight targets every ``WEIGHTS_POLL_S`` and set weights as soon as they change (a new
+        leader, a period change, a podium published). Otherwise set them every ``weights.interval_s`` so a
+        metagraph change is still picked up."""
+        last_digest: str | None = None
+        last_set: float | None = None
         while not self.stop.is_set():
-            delay = self.cfg.weights_interval_s
+            delay = WEIGHTS_POLL_S
+            retry = min(self.cfg.weights_interval_s, WEIGHTS_RETRY_S)
             try:
-                self.weights_once()
+                raw = self._read_targets()
+                digest = targets_digest(raw)
+                now = self._monotonic()
+                changed = last_digest is not None and digest != last_digest
+                if changed or last_set is None or now - last_set >= self.cfg.weights_interval_s:
+                    if changed:
+                        log.info("the weight targets changed on the platform; updating the weights now")
+                    self.weights_once(raw)
+                    last_digest, last_set = digest, now
+                    log.info("next weight check in %.0fs; weights are refreshed at least every %.0fs",
+                             delay, self.cfg.weights_interval_s)
             except RateLimited as exc:
                 # Not a failure: weights were set recently (a restart, or another instance on this hotkey).
                 # Sleep exactly until the chain allows it instead of polling every few minutes.
                 if exc.retry_after_s is None:
-                    delay = min(delay, WEIGHTS_RETRY_S)
+                    delay = retry
                 else:
                     delay = min(max(exc.retry_after_s + WEIGHTS_RATE_LIMIT_MARGIN_S, WEIGHTS_MIN_WAIT_S),
                                 WEIGHTS_MAX_WAIT_S)
                 log.info("weights were set recently and the chain rate-limits updates; next attempt in %.0fs (%s)",
                          delay, exc)
             except Exception as exc:
-                delay = min(delay, WEIGHTS_RETRY_S)
+                delay = retry
                 log.error("setting weights FAILED: %s (retrying in %.0fs)", exc, delay)
-            else:
-                log.info("next weight update in %.0fs", delay)
             self.stop.wait(delay)
 
     def run(self) -> None:

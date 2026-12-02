@@ -173,15 +173,40 @@ def test_the_backoff_grows_and_then_stays_at_the_last_step(rig):
         rig.validator.poll_once()
         delays.append(rig.validator._backoff["7:private"].until - rig.mono.now)
         rig.mono.now += delays[-1] + 1
-    assert delays == [300, 900, 1800, 3600, 3600, 3600]
+    assert delays == [60, 120, 300, 300, 300, 300]
 
 
 def test_a_job_is_retried_once_its_wait_is_over_and_a_success_clears_the_backoff(rig):
     rig.runner.script = [Deferred("down"), SCORED]
     rig.validator.poll_once()
-    rig.mono.now += 301
+    rig.mono.now += 61
     assert rig.validator.poll_once() is True
     assert len(rig.posted()) == 1 and "7:private" not in rig.validator._backoff
+
+
+def test_a_deferred_job_is_retried_at_once_when_the_schedule_moves(rig):
+    rig.runner.script = [Deferred("benchmark not available yet"), SCORED]
+    rig.validator.poll_once()
+    assert rig.validator.poll_once() is False, "still waiting: nothing changed on the platform"
+    rig.api.jobs_response = [make_job(Submission(), deadline="2026-11-20T00:00:00Z")]  # an admin moved the phase end
+    assert rig.validator.poll_once() is True
+    assert len(rig.runner.jobs) == 2 and len(rig.posted()) == 1
+
+
+@pytest.mark.parametrize("change", [{"task_commit": "d" * 40}, {"eval_config": "changed: true\n"}])
+def test_a_deferred_job_is_retried_at_once_when_its_pins_or_eval_config_change(rig, change):
+    rig.runner.script = [Deferred("down"), SCORED]
+    rig.validator.poll_once()
+    rig.api.jobs_response = [make_job(Submission(), **change)]
+    assert rig.validator.poll_once() is True and len(rig.runner.jobs) == 2
+
+
+def test_jobs_behind_a_long_backoff_are_still_found(rig):
+    rig.cfg = rig.validator.cfg = make_config(rig.cfg.runtime.work_dir, polling={"jobs_limit": 1})
+    seen = []
+    rig.api.queue = lambda limit: seen.append(limit) or []
+    rig.validator.poll_once()
+    assert seen == [validator_module.QUEUE_FETCH_MIN], "more is read than jobs_limit, so waiting jobs cannot hide others"
 
 
 def test_a_deferral_can_ask_for_its_own_delay(rig):
@@ -455,11 +480,36 @@ class StopAfter:
         self.n = 0
 
 
-def test_the_weights_loop_waits_the_interval_after_success(rig):
+def test_the_weights_loop_checks_often_but_sets_weights_only_when_something_changed(rig):
     rig.api.targets_response = targets()
-    rig.validator.stop = StopAfter(2)
+    rig.validator.stop = StopAfter(3)
     rig.validator.weights_loop()
-    assert rig.validator.stop.waits == [rig.cfg.weights_interval_s] * 2 and len(rig.chain.set) == 2
+    assert rig.validator.stop.waits == [validator_module.WEIGHTS_POLL_S] * 3
+    assert len(rig.chain.set) == 1, "the targets never changed, so only the first read set weights"
+
+
+def test_the_weights_loop_sets_weights_at_once_when_the_targets_change(rig):
+    stop = rig.validator.stop = StopAfter(3)
+    reads = iter([targets(server_time="2026-12-02T07:00:00Z"),
+                  targets(server_time="2026-12-02T07:01:00Z"),  # only the clock moved: no change
+                  targets(leaders=[{"challenge_id": "c", "hotkey": "5Podium"}])])  # a new leader
+    rig.api.weight_targets = lambda: next(reads)
+    rig.validator.weights_loop()
+    assert stop.waits == [validator_module.WEIGHTS_POLL_S] * 3
+    assert len(rig.chain.set) == 2 and rig.chain.set[0] != rig.chain.set[1]
+
+
+def test_the_weights_loop_still_refreshes_on_the_interval_when_nothing_changed(rig):
+    rig.api.targets_response = targets()
+
+    class Ticking(StopAfter):
+        def wait(self, timeout=None):
+            rig.mono.now += rig.cfg.weights_interval_s  # a whole interval passes during each wait
+            return super().wait(timeout)
+
+    rig.validator.stop = Ticking(2)
+    rig.validator.weights_loop()
+    assert len(rig.chain.set) == 2, "the first read, then the heartbeat after weights.interval_s"
 
 
 def test_the_weights_loop_retries_soon_after_a_failure_and_keeps_going(rig):
