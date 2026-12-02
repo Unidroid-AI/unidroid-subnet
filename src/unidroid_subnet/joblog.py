@@ -70,7 +70,9 @@ class JobLog:
         paths: Iterable[str] = (),
         limit: int = LOG_LIMIT,
         clock: Callable[[], float] = time.time,
+        echo_to: Callable[[str], None] | None = None,
     ) -> None:
+        self._echo_to = echo_to
         self._secrets: set[str] = {s for s in secrets if s}
         self._paths: set[str] = {p for p in paths if p}
         self._limit = limit
@@ -86,9 +88,15 @@ class JobLog:
         now = self._clock()
         return f"{datetime.fromtimestamp(now, UTC):%H:%M:%S} +{now - self._start:6.1f}s"
 
-    def note(self, text: str) -> None:
-        """One timestamped line (a stage, a decision)."""
+    def note(self, text: str, *, echo: bool = True) -> None:
+        """One timestamped line (a stage, a decision). It is also passed, sanitized, to ``echo_to`` so the
+        validator's own log shows what the job is doing; ``echo=False`` keeps a line out of it."""
         self._parts.append(f"[{self._stamp()}] {text}")
+        if echo and self._echo_to is not None:
+            try:
+                self._echo_to(sanitize_log(text, secrets=self._secrets, paths=self._paths))
+            except Exception:  # a log line must never break the job
+                pass
 
     def section(self, title: str, text: str, *, limit: int = SECTION_LIMIT) -> None:
         """A block of raw output, such as a container's logs. Empty output is still recorded as empty."""
@@ -99,7 +107,7 @@ class JobLog:
     @contextmanager
     def capture(self) -> Iterator[JobLog]:
         """Record the warnings and errors this thread logs, as lines, for as long as the block runs."""
-        handler = _ThreadHandler(lambda line: self.note(line))
+        handler = _ThreadHandler(lambda line: self.note(line, echo=False))  # already in the process log
         root = logging.getLogger()
         root.addHandler(handler)
         try:

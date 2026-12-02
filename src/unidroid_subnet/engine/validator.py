@@ -70,6 +70,8 @@ WEIGHTS_RATE_LIMIT_MARGIN_S = 24.0  # two blocks past the chain's stated wait, s
 WEIGHTS_MIN_WAIT_S = 30.0
 WEIGHTS_MAX_WAIT_S = 3600.0
 WEIGHTS_POLL_S = 60.0  # how often the public weight targets are read; weights are set when they change
+QUEUE_HEARTBEAT_S = 300.0  # an unchanged queue is logged again this often
+QUEUE_LOG_JOBS = 15  # jobs listed per queue summary
 MAX_TRACKED_BACKOFFS = 512
 QUEUE_FETCH_MIN = 50  # jobs read per poll, so jobs waiting out a backoff cannot hide the ones behind them
 
@@ -239,7 +241,11 @@ class JobRunner:
         Whatever the outcome (scored, failed or unavailable), it carries the job's full log for the platform's
         admins. A deferred job posts nothing; its log lines stay in this validator's own log.
         """
-        jl = JobLog(secrets=self._secrets(job), paths=self._paths())
+        jl = JobLog(
+            secrets=self._secrets(job),
+            paths=self._paths(),
+            echo_to=lambda text: log.info("job %s > %s", job.job_id, text),  # stages show in `docker compose logs`
+        )
         jl.note(
             f"job {job.job_id}: challenge {job.challenge_id}, phase {job.phase}, hotkey {job.hotkey}, "
             f"submission {job.hf_repo}@{job.commit_sha}"
@@ -322,14 +328,14 @@ class JobRunner:
             )
         except JobFailure as failure:
             outcome = self._refuse(job, failure, full_att)
-            jl.note(f"{outcome.status}: {outcome.error}")
+            jl.note(f"{outcome.status}: {outcome.error}", echo=False)  # _refuse already logged it
             return outcome
         except DockerError as exc:
             raise Deferred(str(exc)) from exc
         finally:
             self.runtime.remove_tree(job_dir)
         log.info("job %s: scored %.6f", job.job_id, score)
-        jl.note(f"scored {score:.6f}")
+        jl.note(f"scored {score:.6f}", echo=False)
         return Outcome(
             job.submission_id,
             job.challenge_id,
@@ -374,6 +380,9 @@ class Validator:
         self.stop = threading.Event()
         self._backoff: dict[str, BackoffEntry] = {}
         self._transient: dict[str, int] = {}
+        self._defer_reason: dict[str, str] = {}
+        self._queue_signature: tuple | None = None
+        self._queue_logged_at = float("-inf")
 
     def startup(self, *, clean: bool = False) -> None:
         try:
@@ -478,9 +487,60 @@ class Validator:
         attempts = (state.attempts if state else 0) + 1
         delay = retry_after_s if retry_after_s is not None else BACKOFF_STEPS_S[min(attempts, len(BACKOFF_STEPS_S)) - 1]
         self._backoff[job.job_id] = BackoffEntry(self._monotonic() + delay, attempts, job_fingerprint(job))
+        self._defer_reason[job.job_id] = reason
         log.warning("job %s deferred (attempt %d, retry in %d s): %s", job.job_id, attempts, delay, reason)
 
+    def _queue_state(self, j: Job, flushed: set[tuple[int, str]], now: float) -> str:
+        """What this poll does about one queued job: ``posted``, ``backoff``, ``outbox`` or ``ready``."""
+        if (j.submission_id, j.phase) in flushed:
+            return "posted"
+        held = self._backoff.get(j.job_id)
+        if held and held.until > now:
+            return "backoff"
+        if self.outbox.holds(j.submission_id, j.phase):
+            return "outbox"
+        return "ready"
+
+    def _log_queue(self, jobs: list[Job], flushed: set[tuple[int, str]], now: float, chosen: Job | None) -> None:
+        """Say what is in the queue and what happens to each job. Logged when the queue changes and, when it
+        does not, every ``QUEUE_HEARTBEAT_S`` so a quiet validator is visibly alive and not stuck."""
+        states = [(j, self._queue_state(j, flushed, now)) for j in jobs]
+        signature = tuple((j.job_id, st, self._backoff[j.job_id].attempts if st == "backoff" else 0)
+                          for j, st in states) + ((chosen.job_id,) if chosen else ())
+        changed = signature != self._queue_signature
+        if not changed and now - self._queue_logged_at < QUEUE_HEARTBEAT_S:
+            return
+        self._queue_signature, self._queue_logged_at = signature, now
+        if not jobs:
+            log.info("queue: empty; nothing to evaluate%s", "" if changed else " (still waiting)")
+            return
+        counts = {k: sum(1 for _, st in states if st == k) for k in ("ready", "backoff", "outbox", "posted")}
+        labels = {"ready": "ready to evaluate", "backoff": "waiting out a backoff",
+                  "outbox": "result saved, waiting to be posted", "posted": "result just posted"}
+        log.info("queue: %d job(s): %s; %s", len(jobs),
+                 ", ".join(f"{n} {labels[k]}" for k, n in counts.items() if n),
+                 f"next: job {chosen.job_id}" if chosen else "nothing to run now")
+        for j, st in states[:QUEUE_LOG_JOBS]:
+            who = f"job {j.job_id}: {j.challenge_id}/{j.phase} from {j.hotkey[:10]}"
+            if st == "backoff":
+                held = self._backoff[j.job_id]
+                what = (f"waiting, retry in {max(0, held.until - now):.0f}s (attempt {held.attempts}): "
+                        f"{self._defer_reason.get(j.job_id, 'deferred')}")
+            elif st == "outbox":
+                what = "result is saved and will be posted again"
+            elif st == "posted":
+                what = "result was posted this poll"
+            elif chosen is not None and j.job_id == chosen.job_id:
+                what = "running next"
+            else:
+                what = "ready, queued behind the running job"
+            log.info("  %s -> %s", who, what)
+        if len(states) > QUEUE_LOG_JOBS:
+            log.info("  ... and %d more job(s)", len(states) - QUEUE_LOG_JOBS)
+
     def _prune_tracking(self, active_ids: set[str], now: float) -> None:
+        for jid in [k for k in self._defer_reason if k not in self._backoff]:
+            self._defer_reason.pop(jid, None)
         if len(self._backoff) > MAX_TRACKED_BACKOFFS:
             expired = [jid for jid, entry in self._backoff.items() if jid not in active_ids and entry.until <= now]
             for jid in expired:
@@ -536,6 +596,7 @@ class Validator:
             ),
             None,
         )
+        self._log_queue(parsed_jobs, flushed, now, job)
         if job is None:
             return False
         log.info(

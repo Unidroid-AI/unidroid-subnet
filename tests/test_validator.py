@@ -596,3 +596,48 @@ def test_stale_outbox_entry_is_evicted_when_challenge_config_or_pins_change(tmp_
     assert rig.validator.poll_once() is True
     assert len(rig.runner.jobs) == 1, "stale outbox file was dropped and the job was re-evaluated"
     assert rig.posted()[-1]["payload"]["score"] == 0.5
+
+# ---------------------------------------------------------------- what the log shows
+
+
+def test_the_log_says_what_is_in_the_queue_and_what_runs_next(rig, caplog):
+    rig.api.jobs_response = [{**make_job(Submission()), "submission_id": 1, "job_id": "1:private"},
+                             {**make_job(Submission()), "submission_id": 2, "job_id": "2:private"}]
+    with caplog.at_level(logging.INFO):
+        rig.validator.poll_once()
+    assert "queue: 2 job(s): 2 ready to evaluate; next: job 1:private" in caplog.text
+    assert "job 1:private: pi05-tabletop-s1/private" in caplog.text and "running next" in caplog.text
+    assert "ready, queued behind the running job" in caplog.text
+
+
+def test_the_log_shows_why_a_job_is_waiting(rig, caplog):
+    rig.runner.script = [Deferred("benchmark not available yet")]
+    rig.validator.poll_once()
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        rig.mono.now += 10
+        rig.validator.poll_once()
+    assert "1 waiting out a backoff" in caplog.text and "nothing to run now" in caplog.text
+    assert "retry in 50s (attempt 1): benchmark not available yet" in caplog.text
+
+
+def test_an_unchanged_queue_is_logged_again_only_as_a_heartbeat(rig, caplog):
+    rig.api.jobs_response = []
+    with caplog.at_level(logging.INFO):
+        rig.validator.poll_once()
+        rig.validator.poll_once()
+        assert caplog.text.count("queue: empty") == 1, "an idle poll does not repeat itself"
+        rig.mono.now += validator_module.QUEUE_HEARTBEAT_S + 1
+        rig.validator.poll_once()
+    assert caplog.text.count("queue: empty") == 2 and "still waiting" in caplog.text
+
+
+def test_a_jobs_stages_reach_the_validator_log_without_secrets(tmp_path, caplog):
+    from unidroid_subnet.joblog import JobLog
+
+    jl = JobLog(secrets=["s3cret"], echo_to=lambda text: validator_module.log.info("job x > %s", text))
+    with caplog.at_level(logging.INFO):
+        jl.note("stage: download with s3cret")
+        jl.note("quiet line", echo=False)
+    assert "job x > stage: download with" in caplog.text and "s3cret" not in caplog.text
+    assert "quiet line" not in caplog.text and "quiet line" in jl.text()
