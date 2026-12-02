@@ -152,8 +152,22 @@ class Api:
             raise ApiError(0, "the queue response has no 'queue' list")
         return queue
 
+    def report_refused(self, refused: list[tuple[str, str]], job: str | None = None) -> dict[str, Any] | None:
+        """Tell the platform which hosts the egress proxy refused, as ``(host, "https" | "http")`` pairs.
+
+        An admin then allows or ignores each one (Admin, Sandbox egress, Requested hosts). Raises ``ApiError``; the
+        caller treats it as best effort.
+        """
+        body = {"refused": [{"host": host, "kind": kind} for host, kind in refused[:50]], "job": (job or "")[:64] or None}
+        return self.request("POST", "/v1/validator/egress/refused", params={"hotkey": self.signer.ss58}, body=body,
+                            api_key=True)
+
     def egress(self) -> dict[str, Any]:
-        """The hosts the evaluator sandbox may reach: ``{"hosts": [...], "digest": ..., "port": 443}``."""
+        """The hosts the evaluator sandbox may reach: ``{"hosts": [...], "digest": ..., "port": 443}``.
+
+        ``ignored`` (when the platform sends it) lists hosts an admin chose to ignore: refused, but never a reason
+        to defer a job.
+        """
         data = self.request("GET", "/v1/validator/egress", params={"hotkey": self.signer.ss58}, api_key=True)
         if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
             raise ApiError(0, "the egress response has no 'hosts' list")

@@ -147,13 +147,16 @@ NVIDIA's asset server). Platform admins keep a list of exact hosts (admin page, 
 it from `GET /v1/validator/egress`. With `UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE` set, for each evaluation the validator
 starts a proxy ([`egress-proxy`](https://github.com/Unidroid-AI/unidroid-sandbox/tree/main/egress-proxy), Squid) and a
 private Docker network with no gateway, and runs the sandbox on that network alone, with `HTTPS_PROXY` pointing at the
-proxy. The proxy tunnels HTTPS (`CONNECT host:443`) to listed hosts and refuses everything else, including IP addresses
-and private ranges. The proxy and network are removed when the evaluation ends, and at startup if a crash left them.
+proxy. The proxy tunnels HTTPS (`CONNECT host:443`) to listed hosts, forwards plain-HTTP `GET`/`HEAD` on port 80 to them,
+and refuses everything else, including IP addresses and private ranges. The proxy and network are removed when the evaluation ends, and at startup if a crash left them.
 
 It fails closed: no proxy image, an empty list, or `UNIDROID_SANDBOX_NETWORK` set to a network of your own means the
 sandbox keeps `--network none` (or your network). If the list cannot be read, does not match its digest, or the proxy
 does not start, the job is deferred, never failed for the miner. If the sandbox ends without a result and the proxy
-refused a host, the job is deferred too; the refused host is in the job log, for an admin to allow.
+refused a host, the job is deferred too; the refused host is in the job log. The validator also reports every refused
+host to the platform (`POST /v1/validator/egress/refused`, best effort), where an admin allows it or ignores it (Admin,
+Sandbox egress, Requested hosts). An ignored host stays refused but never defers a job, which suits optional telemetry;
+the validator reads those from the `ignored` field of the list.
 
 The proxy checks the host in `CONNECT`, not the TLS contents. The image needs Docker access to the uplink network;
 nothing else on the validator changes.

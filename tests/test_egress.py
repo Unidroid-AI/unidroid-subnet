@@ -19,7 +19,15 @@ from test_runtime import Env, pairs, sandbox
 from unidroid_subnet.clients.api import Api, ApiError
 from unidroid_subnet.config import ConfigError, load_config, parse_config
 from unidroid_subnet.engine import egress as eg
-from unidroid_subnet.engine.egress import Egress, acl_text, clean_entries, denied_targets, proxy_env
+from unidroid_subnet.engine.egress import (
+    Egress,
+    acl_text,
+    clean_entries,
+    denied_targets,
+    proxy_env,
+    refused_hosts,
+    target_host,
+)
 from unidroid_subnet.engine.runtime import DockerError, PathMap, Result
 from unidroid_subnet.errors import Deferred, Failed, PinError
 
@@ -81,6 +89,31 @@ def test_denied_targets_come_from_the_proxy_log():
     )
     assert denied_targets(log) == ["bad.example.com:443", "plain.example.com"]
     assert denied_targets("") == []
+
+
+def test_refused_hosts_are_what_an_admin_could_fix_by_listing_them():
+    log = (
+        "[t] 172.18.0.3 TCP_TUNNEL/200 CONNECT good.example.com:443\n"
+        "[t] 172.18.0.3 TCP_DENIED/403 CONNECT Telemetry.Example.com:443\n"
+        "[t] 172.18.0.3 TCP_DENIED/403 CONNECT telemetry.example.com:443\n"
+        "[t] 172.18.0.3 TCP_DENIED/403 GET http://dcb18d6mfegct.cloudfront.net/a/b?c=1\n"
+        "[t] 172.18.0.3 TCP_DENIED/403 HEAD http://dcb18d6mfegct.cloudfront.net:80/a\n"
+        "[t] 172.18.0.3 TCP_DENIED/403 CONNECT other.example.com:8443\n"  # another port: listing would not help
+        "[t] 172.18.0.3 TCP_DENIED/403 GET http://other.example.com:8080/\n"
+        "[t] 172.18.0.3 TCP_DENIED/403 CONNECT 169.254.169.254:443\n"  # an IP literal is never listable
+        "[t] 172.18.0.3 TCP_DENIED/403 CONNECT [::1]:443\n"
+        "[t] 172.18.0.3 TCP_DENIED/403 GET /\n"
+        "[t] 172.18.0.3 NONE_NONE/400 GET http://x.example/\n"
+    )
+    assert refused_hosts(log) == [("dcb18d6mfegct.cloudfront.net", "http"), ("telemetry.example.com", "https")]
+    assert refused_hosts("") == []
+
+
+def test_a_denied_target_names_its_host_with_or_without_a_port():
+    assert target_host("a.example.com:443") == "a.example.com"
+    assert target_host("A.Example.com") == "a.example.com"
+    assert target_host("[::1]:443") == "::1"
+    assert target_host("") is None
 
 
 # ------------------------------------------------------------------ the sandbox command
@@ -351,6 +384,58 @@ def test_the_proxy_log_is_recorded_in_the_job_log(env):
     assert any("the egress proxy refused: missing.example.com:443" in n for n in log.notes)
 
 
+def test_refused_hosts_are_reported_to_the_platform(env):
+    failing_sandbox(env)
+    env.docker.proxy_log = DENIED + "[t] 172.18.0.3 TCP_DENIED/403 GET http://cdn.example.com/x\n"
+    reported = []
+    inputs = dataclasses.replace(with_egress(env), report_refused=reported.append)
+    with pytest.raises(Deferred, match=r"Requested hosts"):
+        env.rt.evaluate(inputs)
+    assert reported == [[("cdn.example.com", "http"), ("missing.example.com", "https")]]
+
+
+def test_nothing_is_reported_when_nothing_was_refused(env):
+    env.docker.proxy_log = "[t] 172.18.0.3 TCP_TUNNEL/200 CONNECT a.example.com:443\n"
+    reported = []
+    env.rt.evaluate(dataclasses.replace(with_egress(env), report_refused=reported.append))
+    assert reported == []
+
+
+def test_a_report_that_fails_does_not_change_the_outcome(env):
+    def boom(_):
+        raise ApiError(503, "unavailable")
+
+    env.docker.proxy_log = DENIED
+    assert env.rt.evaluate(dataclasses.replace(with_egress(env), report_refused=boom)).is_file()
+
+
+def test_a_report_that_fails_still_defers_a_job_the_proxy_broke(env):
+    def boom(_):
+        raise ApiError(503, "unavailable")
+
+    failing_sandbox(env)
+    env.docker.proxy_log = DENIED
+    with pytest.raises(Deferred, match="missing.example.com"):  # not turned into an error or a failure
+        env.rt.evaluate(dataclasses.replace(with_egress(env), report_refused=boom))
+
+
+def test_an_ignored_host_is_still_refused_but_never_defers_the_job(env):
+    failing_sandbox(env)
+    env.docker.proxy_log = DENIED
+    inputs = dataclasses.replace(with_egress(env), egress_ignored=("missing.example.com",))
+    with pytest.raises(Failed, match="evaluation_failed"):
+        env.rt.evaluate(inputs)
+
+
+def test_only_the_non_ignored_hosts_are_named_when_a_job_is_deferred(env):
+    failing_sandbox(env)
+    env.docker.proxy_log = DENIED + "[t] 172.18.0.3 TCP_DENIED/403 CONNECT needed.example.com:443\n"
+    inputs = dataclasses.replace(with_egress(env), egress_ignored=("missing.example.com",))
+    with pytest.raises(Deferred) as exc:
+        env.rt.evaluate(inputs)
+    assert "needed.example.com:443" in str(exc.value) and "missing.example.com" not in str(exc.value)
+
+
 def test_a_log_that_cannot_be_read_does_not_hide_the_result(env, monkeypatch):
     monkeypatch.setattr(env.rt.egress, "logs", lambda session: (_ for _ in ()).throw(DockerError("gone")))
     assert env.rt.evaluate(with_egress(env)).is_file()
@@ -460,6 +545,24 @@ def test_an_operator_network_means_the_list_is_not_even_fetched(tmp_path, monkey
     assert rig.api.egress_calls == 0 and sandbox_network(rig) == "unidroid-restricted"
 
 
+def test_the_platforms_ignored_hosts_and_the_reporter_reach_the_runtime(tmp_path, monkeypatch):
+    rig = rig_with_proxy(tmp_path, monkeypatch)
+    listed(rig, "a.example.com")
+    rig.api.egress_response["ignored"] = [" Telemetry.Example.com ", 5, ""]
+    rig.docker.proxy_log = "[t] 172.18.0.3 TCP_DENIED/403 CONNECT telemetry.example.com:443\n"
+    assert rig.runner.run(rig.job()).status == "scored"
+    assert [r for r, _ in rig.api.refused_reports] == [[("telemetry.example.com", "https")]]
+    assert rig.api.refused_reports[0][1]  # the job id travels with the report
+
+
+def test_a_platform_without_an_ignored_list_still_works(tmp_path, monkeypatch):
+    rig = rig_with_proxy(tmp_path, monkeypatch)
+    listed(rig, "a.example.com")
+    assert "ignored" not in rig.api.egress_response
+    assert rig.runner.run(rig.job()).status == "scored"
+    assert rig.api.refused_reports == []
+
+
 def test_a_proxy_image_that_does_not_carry_its_digest_defers_the_job(tmp_path, monkeypatch):
     rig = rig_with_proxy(tmp_path, monkeypatch)
     listed(rig, "a.example.com")
@@ -487,6 +590,27 @@ def test_the_egress_list_is_read_with_the_api_key_and_the_hotkey():
     request = seen[0]
     assert request.method == "GET" and request.url.path == "/v1/validator/egress"
     assert request.headers["Authorization"] == "Bearer the-key" and dict(request.url.params) == {"hotkey": FakeSigner.ss58}
+
+
+def test_refused_hosts_are_posted_with_the_api_key_and_the_hotkey():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"recorded": 1, "skipped": 0})
+
+    api = make_api(handler)
+    assert api.report_refused([("a.example.com", "http")], job="1:public") == {"recorded": 1, "skipped": 0}
+    request = seen[0]
+    assert request.method == "POST" and request.url.path == "/v1/validator/egress/refused"
+    assert request.headers["Authorization"] == "Bearer the-key" and dict(request.url.params) == {"hotkey": FakeSigner.ss58}
+    assert json.loads(request.content) == {"refused": [{"host": "a.example.com", "kind": "http"}], "job": "1:public"}
+
+
+def test_a_refused_report_that_the_platform_rejects_raises_api_error():
+    api = make_api(lambda request: httpx.Response(404, json={"detail": "not found"}))
+    with pytest.raises(ApiError):
+        api.report_refused([("a.example.com", "https")])
 
 
 @pytest.mark.parametrize("body", [{}, {"hosts": "a.example.com"}, [], "x"])

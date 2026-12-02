@@ -141,8 +141,9 @@ class JobRunner:
             raise Deferred(f"job {job.job_id}: fetch failed: {exc}") from exc
         return with_grant(job, grant)
 
-    def _egress(self, jl: JobLog) -> tuple[str, ...]:
-        """The hosts the sandbox may reach, from the platform. Empty means no network.
+    def _egress(self, jl: JobLog) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """``(hosts, ignored)``: the hosts the sandbox may reach, from the platform, and the hosts an admin chose to
+        ignore (still refused, but a refusal of one never defers a job). No hosts means no network.
 
         Off (empty) unless this validator has an egress proxy image and leaves ``sandbox.network`` at "none". A list
         that cannot be read, or whose digest does not match, defers the job: the sandbox is never given a network
@@ -150,7 +151,7 @@ class JobRunner:
         """
         sandbox = self.cfg.sandbox
         if not sandbox.egress_proxy_image or sandbox.network != "none":
-            return ()
+            return (), ()
         try:
             data = self.api.egress()
         except ApiError as exc:
@@ -164,10 +165,15 @@ class JobRunner:
             jl.note(f"ignored {len(refused)} unsafe egress entr{'y' if len(refused) == 1 else 'ies'}: {', '.join(refused)}")
         if not entries:
             jl.note("sandbox egress: the platform lists no host, the sandbox gets no network")
-            return ()
+            return (), ()
         jl.note(f"sandbox egress: {len(entries)} host(s), list digest {digest[:16]}")
         self.runtime.ensure_egress_image(sandbox.egress_proxy_image)
-        return tuple(entries)
+        raw_ignored = data.get("ignored")
+        ignored = sorted({h.strip().lower() for h in raw_ignored if isinstance(h, str) and h.strip()}) \
+            if isinstance(raw_ignored, list) else []
+        if ignored:
+            jl.note(f"sandbox egress: {len(ignored)} ignored host(s) never defer a job: {', '.join(ignored[:20])}")
+        return tuple(entries), tuple(ignored)
 
     def _pins(self, job: Job) -> tuple[tuple[str, str], tuple[str, str]]:
         """Validate challenge pins and local allowlists. Raises ``PinError`` (a ``Deferred`` subclass)."""
@@ -251,7 +257,7 @@ class JobRunner:
         except DockerError as exc:
             raise Deferred(str(exc)) from exc
         self.runtime.check_protocols(job.sandbox_image, job.brain.image)
-        egress = self._egress(jl)
+        egress, egress_ignored = self._egress(jl)
 
         env_att = environment_attestation(job)
         label = f"{job.submission_id}-{uuid.uuid4().hex[:8]}"
@@ -281,6 +287,8 @@ class JobRunner:
                     sandbox_image=job.sandbox_image,
                     log=jl,
                     egress=egress,
+                    egress_ignored=egress_ignored,
+                    report_refused=lambda refused: self.api.report_refused(refused, job=str(job.job_id)),
                 )
             )
             evaluation = load_evaluation(evaluation_file)

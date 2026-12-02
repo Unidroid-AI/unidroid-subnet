@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from unidroid_subnet.config import EGRESS_PROXY_IMAGE_PATTERN, Config
-from unidroid_subnet.engine.egress import Egress, EgressSession, denied_targets
+from unidroid_subnet.engine.egress import Egress, EgressSession, denied_targets, refused_hosts, target_host
 from unidroid_subnet.errors import Deferred, Failed, PinError, sanitize
 from unidroid_subnet.joblog import JobLog
 from unidroid_subnet.models import (  # noqa: F401 - re-exported for callers/tests
@@ -280,6 +280,11 @@ class EvalInputs:
     sandbox_image: str
     log: JobLog | None = None  # the job's full log; container output is recorded here when given
     egress: tuple[str, ...] = ()  # hosts (the platform's allowlist) the sandbox may reach; empty means no network
+    # Hosts an admin chose to ignore: still refused, but a refusal of one never defers the job.
+    egress_ignored: tuple[str, ...] = ()
+    # Called with the ``(host, kind)`` pairs the proxy refused, to tell the platform. Best effort: it must not raise,
+    # and if it does the job carries on.
+    report_refused: Callable[[list[tuple[str, str]]], None] | None = None
 
 
 def _open_dir(path: Path) -> Path:
@@ -503,7 +508,18 @@ class BrainRuntime:
         self._section(inp, "egress proxy log", proxy_log, limit=SANDBOX_SECTION_LIMIT)
         if denied:
             self._note(inp, f"the egress proxy refused: {', '.join(denied)}")
-        return denied
+        refused = refused_hosts(proxy_log)
+        if refused and inp.report_refused is not None:
+            try:
+                inp.report_refused(refused)
+            except Exception as exc:  # telling the platform is a courtesy: never let it change the job's outcome
+                self._note(inp, f"could not report the refused hosts to the platform: {type(exc).__name__}")
+        ignored = set(inp.egress_ignored)
+        actionable = [t for t in denied if target_host(t) not in ignored]
+        if len(actionable) != len(denied):
+            self._note(inp, "refusals the platform marked as ignored do not defer the job: "
+                       + ", ".join(t for t in denied if t not in actionable))
+        return actionable
 
     def _run_sandbox(self, name: str, inp: EvalInputs, sockets: Path, config_dir: Path, out_dir: Path,
                      session: EgressSession | None = None) -> bool:
@@ -592,7 +608,8 @@ class BrainRuntime:
                 # something: most likely the benchmark needs a host the platform has not listed. Not the miner's doing.
                 raise Deferred(
                     "the sandbox ended without a result after the egress proxy refused "
-                    + ", ".join(denied[:8]) + "; an admin may have to allow the host(s) it needs",
+                    + ", ".join(denied[:8]) + "; an admin may have to allow the host(s) it needs "
+                    "(Admin, Sandbox egress, Requested hosts)",
                     retry_after_s=900,
                 )
             raise failure

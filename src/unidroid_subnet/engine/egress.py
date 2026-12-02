@@ -108,6 +108,43 @@ def denied_targets(proxy_log: str) -> list[str]:
     return sorted(found)
 
 
+def target_host(target: str) -> str | None:
+    """The lowercase host name of a ``denied_targets`` entry (``host:443`` or ``host``), or None."""
+    try:
+        return urlsplit("//" + target).hostname
+    except ValueError:
+        return None
+
+
+def refused_hosts(proxy_log: str) -> list[tuple[str, str]]:
+    """``(host, kind)`` for every refused request an admin could fix by listing the host. Sorted, unique.
+
+    ``kind`` is ``https`` for a refused ``CONNECT host:443`` and ``http`` for a refused plain-HTTP request on port 80.
+    Another port, or an IP literal, is left out: listing the host would not make the proxy allow it.
+    """
+    found: set[tuple[str, str]] = set()
+    for line in proxy_log.splitlines():
+        match = _DENIED.search(line)
+        if match is None:
+            continue
+        method, target = match.group(1), match.group(2)
+        try:
+            if method == "CONNECT":
+                parts, kind, port = urlsplit("//" + target), "https", 443
+            else:
+                parts, kind, port = urlsplit(target), "http", 80
+            host, actual = parts.hostname, parts.port or port
+        except ValueError:
+            continue
+        if host is None or actual != port:
+            continue
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            found.add((host[:253], kind))
+    return sorted(found)
+
+
 @dataclass(frozen=True)
 class EgressSession:
     network: str

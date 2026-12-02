@@ -235,6 +235,14 @@ class FakeApi:
         self.egress_response: dict = {"hosts": [], "digest": "", "port": 443}
         self.egress_error: Exception | None = None
         self.egress_calls = 0
+        self.refused_reports: list[tuple[list, str | None]] = []
+        self.refused_error: Exception | None = None
+
+    def report_refused(self, refused, job=None):
+        if self.refused_error is not None:
+            raise self.refused_error
+        self.refused_reports.append((list(refused), job))
+        return {"recorded": len(refused), "skipped": 0}
 
     def egress(self):
         self.egress_calls += 1
