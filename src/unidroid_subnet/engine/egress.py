@@ -195,8 +195,11 @@ class Egress:
                 return
             if not parts or parts[0] in ("exited", "dead"):
                 raise Deferred(f"the egress proxy stopped before it was ready: {self.logs_of(proxy, 20).strip()[:300]}")
+            if parts[1:] == ["unhealthy"]:  # the image's own healthcheck gave up: no point waiting out the deadline
+                raise Deferred(f"the egress proxy is unhealthy: {self.logs_of(proxy, 20).strip()[:300]}")
             if self._clock() >= deadline:
-                raise Deferred(f"the egress proxy was not healthy after {READY_TIMEOUT_S:.0f} s (state: {status})")
+                raise Deferred(f"the egress proxy was not healthy after {READY_TIMEOUT_S:.0f} s (state: {status}): "
+                               f"{self.logs_of(proxy, 20).strip()[:300]}")
             self._sleep(1.0)
 
     def logs_of(self, proxy: str, tail: int = LOG_TAIL_LINES) -> str:

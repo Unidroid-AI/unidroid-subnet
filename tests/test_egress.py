@@ -199,6 +199,14 @@ def test_a_proxy_that_never_gets_healthy_is_deferred_after_the_timeout(rigged):
     assert rigged.docker.removed_networks, "the half-started network is cleaned up"
 
 
+def test_a_proxy_whose_healthcheck_gave_up_is_deferred_at_once_with_its_log(rigged):
+    rigged.docker.proxy_inspect = Result(0, "running unhealthy", "")
+    rigged.docker.proxy_log = "FATAL: something"
+    with pytest.raises(Deferred, match="unhealthy: FATAL: something"):
+        rigged.start()
+    assert rigged.clock.now == 0, "no waiting for the deadline"
+
+
 def test_an_image_without_a_healthcheck_is_never_treated_as_ready(rigged):
     rigged.docker.proxy_inspect = Result(0, "running", "")
     with pytest.raises(Deferred, match="not healthy"):
