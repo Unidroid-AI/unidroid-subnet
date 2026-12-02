@@ -356,6 +356,15 @@ def test_startup_removes_what_a_dead_validator_left(rig, monkeypatch):
     assert [p.name for p in rig.runner.runtime.removed] == ["1-aa"]
 
 
+def test_startup_removes_an_egress_proxy_and_network_a_dead_validator_left(rig, monkeypatch):
+    monkeypatch.setattr(validator_module.shutil, "which", lambda name: "/usr/bin/git")
+    rig.docker.leftovers = ["unidroid-egress-1-aa", "unidroid-egressnet-1-aa", "other-container"]
+    rig.docker.leftover_networks = ["unidroid-egressnet-1-aa", "bridge"]
+    rig.validator.startup(clean=True)
+    assert rig.docker.removed == ["unidroid-egress-1-aa"]
+    assert rig.docker.removed_networks == ["unidroid-egressnet-1-aa"]
+
+
 def test_a_plain_startup_check_leaves_a_running_job_alone(rig, monkeypatch):
     monkeypatch.setattr(validator_module.shutil, "which", lambda name: "/usr/bin/git")
     rig.docker.leftovers = ["unidroid-brain-1-aa", "unidroid-sandbox-1-aa"]

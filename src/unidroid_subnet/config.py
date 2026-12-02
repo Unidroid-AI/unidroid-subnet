@@ -28,6 +28,8 @@ _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _GITHUB = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 DEFAULT_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/brain@sha256:[0-9a-f]{64}$"
 DEFAULT_SANDBOX_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/sandbox-[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}$"
+# The egress proxy image is pinned by digest, like the sandbox's. A tag or another repository is refused.
+EGRESS_PROXY_IMAGE_PATTERN = r"^ghcr\.io/unidroid-ai/egress-proxy@sha256:[0-9a-f]{64}$"
 
 
 class ConfigError(ValueError):
@@ -87,6 +89,10 @@ class SandboxSettings:
     pids_limit: int = 4096
     network: str = "none"  # change only to a restricted network you operate; the default has no network
     pull_timeout_s: int = 7200
+    # With ``network`` left at "none" and an image here, the sandbox reaches only the hosts the platform lists, through
+    # a proxy this validator starts for each evaluation (engine/egress.py). Empty keeps the sandbox offline.
+    egress_proxy_image: str = ""
+    egress_uplink: str = "bridge"  # the Docker network the proxy reaches the internet through
 
 
 @dataclass(frozen=True)
@@ -202,7 +208,7 @@ _ENV_SETTINGS: dict[str, dict[str, type]] = {
     "brain": {"image_pattern": str, "memory": str, "pids_limit": int, "replicas": int, "check_timeout_s": int,
               "pull_timeout_s": int},
     "sandbox": {"image_pattern": str, "memory": str, "shm_size": str, "pids_limit": int, "network": str,
-                "pull_timeout_s": int},
+                "pull_timeout_s": int, "egress_proxy_image": str, "egress_uplink": str},
     "pins": {"eval_timeout_s": int},
 }
 
@@ -247,7 +253,8 @@ def parse_config(data: object) -> Config:
     brain = _take(top.get("brain"), "brain", ("image_pattern", "memory", "pids_limit", "replicas",
                                               "check_timeout_s", "pull_timeout_s"))
     sandbox = _take(top.get("sandbox"), "sandbox", ("image_pattern", "memory", "shm_size", "pids_limit",
-                                                   "network", "pull_timeout_s"))
+                                                   "network", "pull_timeout_s", "egress_proxy_image",
+                                                   "egress_uplink"))
 
     mode = top.get("mode", "full")
     if mode not in MODES:
@@ -268,6 +275,12 @@ def parse_config(data: object) -> Config:
         re.compile(sandbox_pattern)
     except re.error as exc:
         raise ConfigError(f"sandbox.image_pattern is not a regular expression: {exc}") from exc
+    uplink = _text(sandbox.get("egress_uplink", "bridge"), "sandbox.egress_uplink")
+    if uplink in ("host", "none") or uplink.startswith("container:"):
+        raise ConfigError("sandbox.egress_uplink must be a Docker network the proxy can reach the internet through")
+    egress_image = str(sandbox.get("egress_proxy_image") or "").strip()
+    if egress_image and re.fullmatch(EGRESS_PROXY_IMAGE_PATTERN, egress_image) is None:
+        raise ConfigError("sandbox.egress_proxy_image must be ghcr.io/unidroid-ai/egress-proxy@sha256:<digest>")
 
     return Config(
         api_url=_text(api.get("url", "https://api.unidroid.ai"), "api.url").rstrip("/"),
@@ -310,6 +323,8 @@ def parse_config(data: object) -> Config:
             network=_text(sandbox.get("network", "none"), "sandbox.network"),
             pull_timeout_s=int(_number(sandbox.get("pull_timeout_s", 7200), "sandbox.pull_timeout_s", minimum=60,
                                        integer=True)),
+            egress_proxy_image=egress_image,
+            egress_uplink=uplink,
         ),
         repos=parse_repos(top.get("repos")),
         pins=parse_pins(top.get("pins")),

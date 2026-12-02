@@ -232,6 +232,15 @@ class FakeApi:
         self.targets_response: dict = {}
         self.platform_response: dict = {"netuid": 49, "network": "finney"}
         self.benchmark_calls: list[str] = []
+        self.egress_response: dict = {"hosts": [], "digest": "", "port": 443}
+        self.egress_error: Exception | None = None
+        self.egress_calls = 0
+
+    def egress(self):
+        self.egress_calls += 1
+        if self.egress_error is not None:
+            raise self.egress_error
+        return self.egress_response
 
     def download_to(self, url, target, *, max_bytes, expected_bytes=0, refresh=None):
         from unidroid_subnet.clients.api import ApiError
@@ -361,6 +370,21 @@ class FakeDocker:
         # Both images carry brain-comm's protocol label, as the published ones do.
         self.labels: dict[str, dict[str, str]] = {}
         self.labels_error = None
+        # The egress proxy (engine/egress.py): "network create/connect" and "run -d unidroid-egress-*" results, the
+        # state `docker inspect` reports for the proxy, and its log.
+        self.network_create = Result(0, "net-id", "")
+        self.network_connect = Result(0, "", "")
+        self.proxy_start = Result(0, "proxy-id", "")
+        self.proxy_inspect = Result(0, "running healthy", "")
+        self.proxy_log = ""
+        self.leftover_networks: list[str] = []
+        self.removed_networks: list[str] = []
+
+    def networks_with_prefix(self, prefix):
+        return [n for n in self.leftover_networks if n.startswith(prefix)]
+
+    def remove_network(self, name):
+        self.removed_networks.append(name)
 
     def image_labels(self, ref):
         if self.labels_error:
@@ -385,6 +409,19 @@ class FakeDocker:
             return self._behave(self.scrub, args)
         if "check" in args and "brain-comm" in args:
             return self._behave(self.check, args)
+        if args[:2] == ["network", "create"]:
+            return self._behave(self.network_create, args)
+        if args[:2] == ["network", "connect"]:
+            return self._behave(self.network_connect, args)
+        if args[:2] == ["network", "rm"]:
+            self.removed_networks.append(args[-1])
+            return self.Result(0, "", "")
+        if args[:1] == ["inspect"]:
+            return self._behave(self.proxy_inspect, args)
+        if args[:1] == ["logs"]:
+            return self.Result(0, self.proxy_log, "")
+        if "-d" in args and any(a.startswith("unidroid-egress-") for a in args):
+            return self._behave(self.proxy_start, args)
         if "-d" in args:
             result = self._behave(self.start, args)
             if result.returncode == 0 and self.create_sockets:

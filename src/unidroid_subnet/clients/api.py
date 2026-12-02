@@ -152,6 +152,13 @@ class Api:
             raise ApiError(0, "the queue response has no 'queue' list")
         return queue
 
+    def egress(self) -> dict[str, Any]:
+        """The hosts the evaluator sandbox may reach: ``{"hosts": [...], "digest": ..., "port": 443}``."""
+        data = self.request("GET", "/v1/validator/egress", params={"hotkey": self.signer.ss58}, api_key=True)
+        if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
+            raise ApiError(0, "the egress response has no 'hosts' list")
+        return data
+
     def fetch(self, submission_id: int) -> dict[str, Any]:
         return self.request(
             "POST", f"/v1/validator/submissions/{submission_id}/fetch", body={"bundle": True, "token": True}, signed=True

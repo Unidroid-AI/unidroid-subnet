@@ -15,11 +15,12 @@ import shutil
 import stat
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from unidroid_subnet.config import Config
+from unidroid_subnet.config import EGRESS_PROXY_IMAGE_PATTERN, Config
+from unidroid_subnet.engine.egress import Egress, EgressSession, denied_targets
 from unidroid_subnet.errors import Deferred, Failed, PinError, sanitize
 from unidroid_subnet.joblog import JobLog
 from unidroid_subnet.models import (  # noqa: F401 - re-exported for callers/tests
@@ -136,6 +137,18 @@ class Docker:
         except DockerError:
             log.warning("could not remove container %s", name)
 
+    def networks_with_prefix(self, prefix: str) -> list[str]:
+        result = self.run(["network", "ls", "--filter", f"name=^{prefix}", "--format", "{{.Name}}"], timeout=60)
+        if result.returncode != 0:
+            return []
+        return [line.strip() for line in result.stdout.splitlines() if line.strip().startswith(prefix)]
+
+    def remove_network(self, name: str) -> None:
+        try:
+            self.run(["network", "rm", name], timeout=60)
+        except DockerError:
+            log.warning("could not remove network %s", name)
+
 
 PROTOCOL_LABEL = "ai.unidroid.brain-comm.protocol"
 RESULT_FILES = ("evaluation_result.json", "results.json")
@@ -225,9 +238,14 @@ def sandbox_command(
     task: str,
     evaluator: str,
     benchmark: str,
+    network: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> list[str]:
+    """``network`` and ``env`` come from an egress session (engine/egress.py): the private network whose only
+    neighbour is the egress proxy, and the proxy variables. Without them the sandbox uses ``sandbox.network``."""
+    extra_env = [part for key, value in sorted((env or {}).items()) for part in ("-e", f"{key}={value}")]
     return [
-        "run", "--rm", "--name", name, "--network", cfg.sandbox.network, *_gpu_flags(cfg),
+        "run", "--rm", "--name", name, "--network", network or cfg.sandbox.network, *_gpu_flags(cfg),
         "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges",
         "--memory", cfg.sandbox.memory, "--memory-swap", cfg.sandbox.memory, "--shm-size", cfg.sandbox.shm_size,
         "--pids-limit", str(cfg.sandbox.pids_limit),
@@ -237,6 +255,7 @@ def sandbox_command(
         "-e", "CUDA_MODULE_LOADING=LAZY",
         "-e", f"UNIDROID_BENCHMARK_ID={benchmark_id}", "-e", f"UNIDROID_EVAL_TIMEOUT={cfg.pins.eval_timeout_s}",
         "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*",
+        *extra_env,
         "-v", f"{sockets}:{socket_dir}",
         "-v", f"{task}:/src/task:ro", "-v", f"{evaluator}:/src/eval:ro",
         "-v", f"{benchmark}:/benchmark/{benchmark_id}:ro",
@@ -260,6 +279,7 @@ class EvalInputs:
     benchmark: Path
     sandbox_image: str
     log: JobLog | None = None  # the job's full log; container output is recorded here when given
+    egress: tuple[str, ...] = ()  # hosts (the platform's allowlist) the sandbox may reach; empty means no network
 
 
 def _open_dir(path: Path) -> Path:
@@ -299,6 +319,21 @@ class BrainRuntime:
         self._sleep = sleep
         self._clock = clock
         self._scrub_image: str | None = None
+        self.egress = Egress(docker, cfg, paths.host, sleep=sleep, clock=clock)
+
+    def ensure_egress_image(self, image: str) -> None:
+        """The egress proxy image is present and carries the pinned digest. Anything else is the validator's problem."""
+        if re.fullmatch(EGRESS_PROXY_IMAGE_PATTERN, image) is None:
+            raise PinError("sandbox.egress_proxy_image is not pinned by digest (ghcr.io/unidroid-ai/egress-proxy@sha256:...)")
+        digest = image.split("@", 1)[-1]
+        try:
+            if not self.docker.image_present(image):
+                log.info("pulling egress proxy image %s", image)
+                self.docker.pull(image, timeout=self.cfg.sandbox.pull_timeout_s)
+            if not any(d.endswith(digest) for d in self.docker.image_repo_digests(image)):
+                raise Deferred(f"the local egress proxy image does not carry the pinned digest {digest[:19]}")
+        except DockerError as exc:
+            raise Deferred(str(exc)) from exc
 
     def ensure_image(self, image: str) -> None:
         if not re.match(self.cfg.brain.image_pattern, image):
@@ -443,7 +478,35 @@ class BrainRuntime:
         if extra:
             raise Failed("the brain wrote files other than its socket to the shared socket directory")
 
-    def _run_sandbox(self, name: str, inp: EvalInputs, sockets: Path, config_dir: Path, out_dir: Path) -> bool:
+    def _start_egress(self, inp: EvalInputs) -> EgressSession | None:
+        """The proxy and private network for this sandbox, or None for ``sandbox.network`` (default: no network).
+
+        None when no host is allowed, when no proxy image is configured, or when the operator runs the sandbox on a
+        network of their own. A proxy that cannot start defers the job; the sandbox never gets a wider network.
+        """
+        cfg = self.cfg.sandbox
+        if not inp.egress or not cfg.egress_proxy_image or cfg.network != "none":
+            return None
+        self._note(inp, "stage: start the egress proxy")
+        return self.egress.start(inp.label, inp.job_dir, list(inp.egress), lambda text: self._note(inp, text))
+
+    def _egress_report(self, inp: EvalInputs, session: EgressSession | None) -> list[str]:
+        """The proxy's log goes into the job log. Returns the ``host:port`` targets it refused."""
+        if session is None:
+            return []
+        try:
+            proxy_log = self.egress.logs(session)
+        except Exception as exc:
+            self._note(inp, f"could not read the egress proxy log: {type(exc).__name__}")
+            return []
+        denied = denied_targets(proxy_log)
+        self._section(inp, "egress proxy log", proxy_log, limit=SANDBOX_SECTION_LIMIT)
+        if denied:
+            self._note(inp, f"the egress proxy refused: {', '.join(denied)}")
+        return denied
+
+    def _run_sandbox(self, name: str, inp: EvalInputs, sockets: Path, config_dir: Path, out_dir: Path,
+                     session: EgressSession | None = None) -> bool:
         cmd = sandbox_command(
             self.cfg,
             name,
@@ -456,6 +519,8 @@ class BrainRuntime:
             task=self.paths.host(inp.task),
             evaluator=self.paths.host(inp.evaluator),
             benchmark=self.paths.host(inp.benchmark),
+            network=session.network if session is not None else None,
+            env=session.env if session is not None else None,
         )
         try:
             result = self.docker.run(cmd, timeout=self.cfg.pins.eval_timeout_s + SANDBOX_GRACE_S)
@@ -506,22 +571,36 @@ class BrainRuntime:
         (config_dir / "eval.yaml").write_bytes(inp.eval_config.encode("utf-8"))
         (config_dir / "eval.yaml").chmod(0o644)
         make_readable(inp.submission)
+        session: EgressSession | None = None
         try:
             self._note(inp, "stage: brain-comm check")
             self._check(inp, cache_dir)
             self._note(inp, "stage: start the brain")
             self._start_brain(brain_name, inp, sockets, cache_dir)
             self._wait_for_sockets(brain_name, sockets, inp.view)
+            session = self._start_egress(inp)
             self._note(inp, "the brain serves its socket; stage: run the sandbox")
-            timed_out = self._run_sandbox(sandbox_name, inp, sockets, config_dir, out_dir)
+            timed_out = self._run_sandbox(sandbox_name, inp, sockets, config_dir, out_dir, session)
             result = _find_result_file(out_dir)
+            denied = self._egress_report(inp, session)
             if result is not None:
                 self._note(inp, f"the sandbox wrote {result.name} ({result.stat().st_size} bytes)")
                 return result
-            raise self._no_result(brain_name, out_dir, timed_out)
+            failure = self._no_result(brain_name, out_dir, timed_out)
+            if denied and isinstance(failure, Failed) and str(failure).startswith("evaluation_failed"):
+                # The sandbox died with no cause of its own (the brain is up, no timeout) and the proxy refused
+                # something: most likely the benchmark needs a host the platform has not listed. Not the miner's doing.
+                raise Deferred(
+                    "the sandbox ended without a result after the egress proxy refused "
+                    + ", ".join(denied[:8]) + "; an admin may have to allow the host(s) it needs",
+                    retry_after_s=900,
+                )
+            raise failure
         finally:
             self._record_end(inp, brain_name, out_dir)
             self.docker.remove(sandbox_name)
+            if session is not None:
+                self.egress.stop(session)
             self.docker.remove(brain_name)
 
     # ---- the job's full log (admins read it). Recording never raises: it must not hide the real outcome.

@@ -135,8 +135,28 @@ Set variables in `.env` as `UNIDROID_<SECTION>_<KEY>`. Defaults apply to anythin
 | `UNIDROID_RUNTIME_GPUS` | `all` | e.g. `"device=0,1"` |
 | `UNIDROID_REPOS_ALLOWED_ORGS` | any | Allowed GitHub orgs, comma-separated |
 | `UNIDROID_WEIGHTS_DATASET_RESERVE` | `0.60` | Dataset lane share of miner emission; clamped to 0.50-0.70 |
+| `UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE` | none | `ghcr.io/unidroid-ai/egress-proxy@sha256:...`; lets the sandbox reach the platform's allowed hosts (below) |
+| `UNIDROID_SANDBOX_EGRESS_UPLINK` | `bridge` | Docker network the egress proxy reaches the internet through |
 
 See `.env.example` for the full list.
+
+## Sandbox egress
+
+The sandbox has no network. Some benchmarks still load assets by URL (Isaac Lab's default ground plane is a file on
+NVIDIA's asset server). Platform admins keep a list of exact hosts (admin page, Runtime, Sandbox egress); validators read
+it from `GET /v1/validator/egress`. With `UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE` set, for each evaluation the validator
+starts a proxy ([`egress-proxy`](https://github.com/Unidroid-AI/unidroid-sandbox/tree/main/egress-proxy), Squid) and a
+private Docker network with no gateway, and runs the sandbox on that network alone, with `HTTPS_PROXY` pointing at the
+proxy. The proxy tunnels HTTPS (`CONNECT host:443`) to listed hosts and refuses everything else, including IP addresses
+and private ranges. The proxy and network are removed when the evaluation ends, and at startup if a crash left them.
+
+It fails closed: no proxy image, an empty list, or `UNIDROID_SANDBOX_NETWORK` set to a network of your own means the
+sandbox keeps `--network none` (or your network). If the list cannot be read, does not match its digest, or the proxy
+does not start, the job is deferred, never failed for the miner. If the sandbox ends without a result and the proxy
+refused a host, the job is deferred too; the refused host is in the job log, for an admin to allow.
+
+The proxy checks the host in `CONNECT`, not the TLS contents. The image needs Docker access to the uplink network;
+nothing else on the validator changes.
 
 ## Related repositories
 

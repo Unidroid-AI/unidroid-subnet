@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import logging
 import re
@@ -36,6 +37,7 @@ from unidroid_subnet.clients.chain import (
     parse_targets,
 )
 from unidroid_subnet.config import Config, is_commit, normalize_repo_url
+from unidroid_subnet.engine.egress import NETWORK_PREFIX, PROXY_PREFIX, clean_entries
 from unidroid_subnet.engine.runtime import BrainRuntime, Docker, DockerError, EvalInputs
 from unidroid_subnet.engine.submission import prepare_submission
 from unidroid_subnet.errors import Deferred, JobFailure, PinError, TransientFetch, Unavailable, sanitize
@@ -139,6 +141,34 @@ class JobRunner:
             raise Deferred(f"job {job.job_id}: fetch failed: {exc}") from exc
         return with_grant(job, grant)
 
+    def _egress(self, jl: JobLog) -> tuple[str, ...]:
+        """The hosts the sandbox may reach, from the platform. Empty means no network.
+
+        Off (empty) unless this validator has an egress proxy image and leaves ``sandbox.network`` at "none". A list
+        that cannot be read, or whose digest does not match, defers the job: the sandbox is never given a network
+        because the list was unavailable, and the miner is never blamed for it.
+        """
+        sandbox = self.cfg.sandbox
+        if not sandbox.egress_proxy_image or sandbox.network != "none":
+            return ()
+        try:
+            data = self.api.egress()
+        except ApiError as exc:
+            raise Deferred(f"cannot read the sandbox egress list: {exc}", retry_after_s=300) from exc
+        listed = [str(h) for h in data["hosts"]]
+        digest = hashlib.sha256("\n".join(sorted(listed)).encode("utf-8")).hexdigest()
+        if data.get("digest") and data["digest"] != digest:
+            raise Deferred("the sandbox egress list does not match its digest; not using it", retry_after_s=300)
+        entries, refused = clean_entries(listed)
+        if refused:
+            jl.note(f"ignored {len(refused)} unsafe egress entr{'y' if len(refused) == 1 else 'ies'}: {', '.join(refused)}")
+        if not entries:
+            jl.note("sandbox egress: the platform lists no host, the sandbox gets no network")
+            return ()
+        jl.note(f"sandbox egress: {len(entries)} host(s), list digest {digest[:16]}")
+        self.runtime.ensure_egress_image(sandbox.egress_proxy_image)
+        return tuple(entries)
+
     def _pins(self, job: Job) -> tuple[tuple[str, str], tuple[str, str]]:
         """Validate challenge pins and local allowlists. Raises ``PinError`` (a ``Deferred`` subclass)."""
         missing = [
@@ -221,6 +251,7 @@ class JobRunner:
         except DockerError as exc:
             raise Deferred(str(exc)) from exc
         self.runtime.check_protocols(job.sandbox_image, job.brain.image)
+        egress = self._egress(jl)
 
         env_att = environment_attestation(job)
         label = f"{job.submission_id}-{uuid.uuid4().hex[:8]}"
@@ -249,6 +280,7 @@ class JobRunner:
                     benchmark=benchmark_dir,
                     sandbox_image=job.sandbox_image,
                     log=jl,
+                    egress=egress,
                 )
             )
             evaluation = load_evaluation(evaluation_file)
@@ -353,10 +385,14 @@ class Validator:
 
     def _clean_leftovers(self) -> None:
         assert self.docker is not None and self.runner is not None
-        for prefix in ("unidroid-brain-", "unidroid-sandbox-"):
+        for prefix in ("unidroid-brain-", "unidroid-sandbox-", PROXY_PREFIX):
             for name in self.docker.names_with_prefix(prefix):
                 log.warning("removing leftover container %s", name)
                 self.docker.remove(name)
+        if hasattr(self.docker, "networks_with_prefix"):
+            for name in self.docker.networks_with_prefix(NETWORK_PREFIX):
+                log.warning("removing leftover network %s", name)
+                self.docker.remove_network(name)
         jobs_dir = self.cfg.jobs_dir
         if jobs_dir.is_dir():
             for path in jobs_dir.iterdir():
