@@ -58,38 +58,29 @@ split in two lanes:
 | Dataset | `R`, set by the platform admins (60% by default), applied as sent | One pinned vault hotkey (UID 1 in default) |
 | Challenge | `1 - R` | +1% to each Contest #1 leader, then the podium pool, as in [PROTOCOL.md](https://github.com/Unidroid-AI/unidroid-backend/blob/main/PROTOCOL.md) section 9 |
 
-Anything not allocated, including the dataset share when the vault is not in the metagraph, goes to UID 0 (burn). The
-leader bonus stays an absolute 1% and comes out of the challenge lane. `R` is not a validator setting: admins set it
-on the platform (Admin, Validator settings) and every validator reads the same value from `dataset_reserve` of
-`GET /v1/weights/targets`, so none can drift. A validator applies `R` as the platform sends it (it only rejects a value
-that is not a share between 0 and 1). The vault hotkey is a constant in `clients/chain.py`, so moving it needs a new
-validator release.
-Admins can also switch the lane off (Admin, Validator settings; `dataset_lane_enabled` of the same endpoint, on by
-default and treated as on when absent). Off, `R` is not paid to the vault: it burns to UID 0 and the challenge lane
-stays `1 - R`.
-A network with no pinned vault has no dataset lane (unless the platform switches it off, which burns `R`). `unidroid-validator weights` prints the lane and the vector
-without setting anything.
+Anything not allocated burns to UID 0, including the dataset share when the vault is not in the metagraph. The leader
+bonus is an absolute 1% taken from the challenge lane.
 
-**What the vault does with the alpha.** The vault pays dataset contributors off-chain, weekly, by verified
-points.
+- `R` is not a validator setting. Admins set it on the platform and every validator reads the same `dataset_reserve`
+  from `GET /v1/weights/targets`. A validator applies it as sent and only rejects values outside 0 to 1.
+- The vault hotkey is a constant in `clients/chain.py`; moving it needs a new validator release. A network with no
+  pinned vault has no dataset lane.
+- Admins can switch the lane off (`dataset_lane_enabled` of the same endpoint; on by default and when absent). Off,
+  `R` burns to UID 0 and the challenge lane stays `1 - R`.
+
+`unidroid-validator weights` prints the lane and the vector without setting anything. The vault pays dataset
+contributors off-chain, weekly, by verified points.
 
 ### Why a dataset lane
 
-Unidroid pays for robot brains, and a brain is only as good as the data it learns from. Challenges rank models,
-but they do not produce training data, and good robot data is the scarce input: it comes from teleoperation,
-simulation work and real hardware, all of which cost people time and money. Paying part of the emission for it
-is what keeps that input coming.
+Good robot data is the scarce input to good brains, and challenges rank models without producing it.
 
-- **Data needs its own reward.** A challenge pays a few winners. Contributors who record and verify datasets are a
-  different group with different costs, and a dataset sale pays one dataset after it exists. A standing share of
-  emission is what makes people collect new data before there is a buyer.
-- **It makes the challenges fairer and better.** Datasets are listed in the public catalog and open to every
-  miner, so scores reflect model quality, not who holds private data. Better public data raises the level of every
-  submission.
-- **It lasts longer than a season.** A winning model is replaced by the next one. A verified dataset keeps being
-  used by every later model and challenge.
-- **The share is significant but bounded.** The dataset lane is large enough to matter, and the challenge lane
-  keeps a meaningful share. The platform sets the split within fixed limits in the validator.
+- **Data needs its own reward.** A challenge pays a few winners. A standing share of emission pays people to collect
+  and verify datasets before there is a buyer.
+- **Fairer challenges.** Datasets are in the public catalog and open to every miner, so scores reflect model quality,
+  not private data.
+- **Lasts longer than a season.** A verified dataset serves every later model and challenge.
+- **Bounded.** The platform sets the split within fixed limits in the validator.
 
 ## Evaluation outcomes
 
@@ -102,15 +93,14 @@ is what keeps that input coming.
 
 Miners are blamed only for what their submission causes.
 
-Every posted result, scored or not, also carries the validator's full log of the job (stages, the `brain-comm check`
-output, the brain's and the sandbox's own output). Platform admins can open it from the evaluation views; miners and
-the public cannot. Tokens, signed links and host paths are removed before it leaves the validator.
+Every posted result also carries the validator's full job log (stages, `brain-comm check`, brain and sandbox output).
+Only platform admins can open it; tokens, signed links and host paths are stripped first.
 
 ## Run a validator
 
 Requires Linux, Docker (and the NVIDIA container toolkit for GPUs), and a registered validator hotkey.
 
-**Recommended GPU:** NVIDIA RTX 4090 (24 GB) or better. The GPU runs the simulator and the brain together, and Isaac Lab needs RT cores, so use an RTX-class card (data-center cards without RT cores, such as A100 and H100, are not supported). Brains reserve up to `max_gpu_mem_gb` (e.g. 16 GiB for pi0.5) and the simulator uses the rest. With more GPUs, set `UNIDROID_RUNTIME_GPUS` to use them.
+**Recommended GPU:** 2x NVIDIA L40S (48 GB each). Isaac Lab needs RT cores, so A100 and H100 are not supported. Brains reserve up to `max_gpu_mem_gb` (e.g. 16 GiB for pi0.5); the simulator gets the rest. Use `UNIDROID_RUNTIME_GPUS` to choose which GPUs the validator uses (default `all`).
 
 ```bash
 cp .env.example .env                       # set work dir, API key, wallet, netuid
@@ -146,25 +136,26 @@ See `.env.example` for the full list. For disk sizing and moving Docker/containe
 
 ## Sandbox egress
 
-The sandbox has no network. Some benchmarks still load assets by URL (Isaac Lab's default ground plane is a file on
-NVIDIA's asset server). Platform admins keep a list of exact hosts (admin page, Runtime, Sandbox egress); validators read
-it from `GET /v1/validator/egress`, together with the digest-pinned proxy image to run (`proxy_image`), so validators
-need no egress setting in `.env` and all stay on the same proxy; the platform changes it once. For each evaluation the
-validator starts a proxy ([`egress-proxy`](https://github.com/Unidroid-AI/unidroid-sandbox/tree/main/egress-proxy), Squid) and a
-private Docker network with no gateway, and runs the sandbox on that network alone, with `HTTPS_PROXY` pointing at the
-proxy. The proxy tunnels HTTPS (`CONNECT host:443`) to listed hosts, forwards plain-HTTP `GET`/`HEAD` on port 80 to them,
-and refuses everything else, including IP addresses and private ranges. The proxy and network are removed when the evaluation ends, and at startup if a crash left them.
+The sandbox has no network, but some benchmarks load assets by URL (e.g. Isaac Lab's ground plane from NVIDIA's asset
+server). Platform admins keep a list of exact allowed hosts; validators read it from `GET /v1/validator/egress`
+together with the digest-pinned `proxy_image`, so no egress setting is needed in `.env`.
 
-It fails closed: no proxy image (the platform names none), an empty list, or `UNIDROID_SANDBOX_NETWORK` set to a network of your own means the
-sandbox keeps `--network none` (or your network). If the list cannot be read, does not match its digest, or the proxy
-does not start, the job is deferred, never failed for the miner. If the sandbox ends without a result and the proxy
-refused a host, the job is deferred too; the refused host is in the job log. The validator also reports every refused
-host to the platform (`POST /v1/validator/egress/refused`, best effort), where an admin allows it or ignores it (Admin,
-Sandbox egress, Requested hosts). An ignored host stays refused but never defers a job, which suits optional telemetry;
-the validator reads those from the `ignored` field of the list.
+For each evaluation the validator starts a proxy ([`egress-proxy`](https://github.com/Unidroid-AI/unidroid-sandbox/tree/main/egress-proxy), Squid)
+and a private Docker network with no gateway, and runs the sandbox on that network with `HTTPS_PROXY` set. The proxy
+allows HTTPS `CONNECT host:443` and plain-HTTP `GET`/`HEAD` on port 80 to listed hosts only, and refuses everything
+else, including IPs and private ranges. It checks the host, not the TLS contents. Proxy and network are removed
+afterwards, and at startup if a crash left them.
 
-The proxy checks the host in `CONNECT`, not the TLS contents. The image needs Docker access to the uplink network;
-nothing else on the validator changes.
+It fails closed:
+
+- No proxy image, an empty list, or `UNIDROID_SANDBOX_NETWORK` set to your own network: the sandbox keeps
+  `--network none` (or your network).
+- List unreadable, digest mismatch, proxy not starting, or the sandbox ending without a result after the proxy
+  refused a host: the job is deferred, never failed for the miner. The refused host is in the job log.
+- Refused hosts are also reported to the platform (`POST /v1/validator/egress/refused`, best effort), where an admin
+  allows or ignores them. An ignored host stays refused but never defers a job; these come in the `ignored` field.
+
+The proxy image needs Docker access to the uplink network; nothing else on the validator changes.
 
 ## Related repositories
 
