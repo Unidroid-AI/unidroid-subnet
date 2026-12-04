@@ -135,8 +135,8 @@ def test_a_path_with_special_characters_is_signed_decoded_and_sent_encoded():
 
 def test_public_endpoints_are_not_signed():
     seen = []
-    api, signer = make_api(lambda r: seen.append(r) or httpx.Response(200, json={"netuid": 49}))
-    assert api.platform() == {"netuid": 49}
+    api, signer = make_api(lambda r: seen.append(r) or httpx.Response(200, json={"netuid": 131}))
+    assert api.platform() == {"netuid": 131}
     api.weight_targets()
     assert not signer.signed and all("X-Signature" not in r.headers for r in seen)
 

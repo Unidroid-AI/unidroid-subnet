@@ -17,7 +17,7 @@ SANDBOX_IMAGE = "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "0" * 64
 
 def minimal(**overrides):
     data = {
-        "chain": {"netuid": 49},
+        "chain": {"netuid": 131},
         "runtime": {"work_dir": "/var/lib/unidroid"},
     }
     data.update(overrides)
@@ -26,7 +26,7 @@ def minimal(**overrides):
 
 def test_a_minimal_config_gets_safe_defaults():
     cfg = parse_config(minimal())
-    assert cfg.mode == "full" and cfg.netuid == 49 and cfg.network == "finney"
+    assert cfg.mode == "full" and cfg.netuid == 131 and cfg.network == "finney"
     assert cfg.api_url == "https://api.unidroid.ai"
     assert cfg.sandbox.network == "none" and cfg.brain.replicas == 1
     assert cfg.runtime.work_dir == Path("/var/lib/unidroid") and cfg.runtime.host_work_dir is None
@@ -35,12 +35,12 @@ def test_a_minimal_config_gets_safe_defaults():
 
 
 def test_env_alone_configures_the_validator():
-    env = {"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_API_KEY": " k ", "UNIDROID_WALLET_NAME": "val",
+    env = {"UNIDROID_CHAIN_NETUID": "131", "UNIDROID_API_KEY": " k ", "UNIDROID_WALLET_NAME": "val",
            "UNIDROID_MODE": "weights", "UNIDROID_RUNTIME_GPUS": '"device=0,1"', "UNIDROID_WORK_DIR": "/mnt/disk/v",
            "UNIDROID_RUNTIME_MIN_FREE_GB": "50.5", "UNIDROID_BRAIN_REPLICAS": "2", "UNIDROID_SANDBOX_NETWORK": "r",
            "UNIDROID_REPOS_ALLOWED_ORGS": "Unidroid-AI, other", "UNIDROID_WALLET_HOTKEY": "  "}
     cfg = load_config(env)
-    assert cfg.netuid == 49 and cfg.api_key == "k" and cfg.wallet_name == "val" and cfg.mode == "weights"
+    assert cfg.netuid == 131 and cfg.api_key == "k" and cfg.wallet_name == "val" and cfg.mode == "weights"
     assert cfg.wallet_hotkey == "default"  # blank means unset
     assert cfg.runtime.gpus == '"device=0,1"' and cfg.runtime.min_free_gb == 50.5 and cfg.brain.replicas == 2
     assert cfg.runtime.work_dir == Path("/mnt/disk/v") and cfg.cache_dir == Path("/mnt/disk/v/cache")
@@ -48,14 +48,14 @@ def test_env_alone_configures_the_validator():
 
 
 def test_load_config_reads_the_process_environment_and_defaults_the_work_dir(monkeypatch):
-    monkeypatch.setenv("UNIDROID_CHAIN_NETUID", "49")
+    monkeypatch.setenv("UNIDROID_CHAIN_NETUID", "131")
     cfg = load_config()
-    assert cfg.netuid == 49 and cfg.runtime.work_dir == Path("/var/lib/unidroid-validator")
+    assert cfg.netuid == 131 and cfg.runtime.work_dir == Path("/var/lib/unidroid-validator")
 
 
 def test_the_dataset_reserve_is_not_a_validator_setting():
     # The platform sets it (admin page) and serves it with the weight targets, so every validator uses the same one.
-    cfg = load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_WEIGHTS_DATASET_RESERVE": "0.5"})
+    cfg = load_config({"UNIDROID_CHAIN_NETUID": "131", "UNIDROID_WEIGHTS_DATASET_RESERVE": "0.5"})
     assert not hasattr(cfg, "dataset_reserve")
     with pytest.raises(ConfigError):
         parse_config(minimal(weights={"dataset_reserve": 0.5}))
@@ -71,14 +71,14 @@ def test_the_subnet_is_required():
                                            ("UNIDROID_BRAIN_REPLICAS", "whole number")])
 def test_a_bad_number_names_the_variable(name, message):
     with pytest.raises(ConfigError, match=f"{name} must be a {message}"):
-        load_config({"UNIDROID_CHAIN_NETUID": "49", name: "forty"})
+        load_config({"UNIDROID_CHAIN_NETUID": "131", name: "forty"})
 
 
 def test_a_value_the_parser_refuses_is_still_an_error():
     with pytest.raises(ConfigError, match="mode must be one of"):
-        load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_MODE": "both"})
+        load_config({"UNIDROID_CHAIN_NETUID": "131", "UNIDROID_MODE": "both"})
     with pytest.raises(ConfigError, match="at least"):
-        load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_POLLING_INTERVAL_S": "1"})
+        load_config({"UNIDROID_CHAIN_NETUID": "131", "UNIDROID_POLLING_INTERVAL_S": "1"})
 
 def test_the_default_image_pattern_requires_a_digest():
     import re

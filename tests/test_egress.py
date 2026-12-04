@@ -643,19 +643,19 @@ def test_an_egress_response_without_a_host_list_is_refused(body):
 
 
 def minimal(**overrides):
-    return {"chain": {"netuid": 49}, "runtime": {"work_dir": "/var/lib/unidroid"}, **overrides}
+    return {"chain": {"netuid": 131}, "runtime": {"work_dir": "/var/lib/unidroid"}, **overrides}
 
 
 def test_the_uplink_comes_from_the_file_or_the_environment():
     assert parse_config(minimal()).sandbox.egress_uplink == "bridge"
     assert parse_config(minimal(sandbox={"egress_uplink": "uplink"})).sandbox.egress_uplink == "uplink"
-    cfg = load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_SANDBOX_EGRESS_UPLINK": "uplink2"})
+    cfg = load_config({"UNIDROID_CHAIN_NETUID": "131", "UNIDROID_SANDBOX_EGRESS_UPLINK": "uplink2"})
     assert cfg.sandbox.egress_uplink == "uplink2"
 
 
 def test_the_proxy_image_is_not_a_validator_setting():
     # The platform names it. An old .env that still sets it is ignored, not an error, and cannot change the image.
-    cfg = load_config({"UNIDROID_CHAIN_NETUID": "49", "UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE": PROXY_IMAGE})
+    cfg = load_config({"UNIDROID_CHAIN_NETUID": "131", "UNIDROID_SANDBOX_EGRESS_PROXY_IMAGE": PROXY_IMAGE})
     assert not hasattr(cfg.sandbox, "egress_proxy_image")
     with pytest.raises(ConfigError):
         parse_config(minimal(sandbox={"egress_proxy_image": PROXY_IMAGE}))

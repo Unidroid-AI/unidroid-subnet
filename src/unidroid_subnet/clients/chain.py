@@ -86,7 +86,7 @@ class RateLimited(ChainError):
         self.retry_after_s = retry_after_s
 
 
-# The chain's refusal reads: "Weights on netuid 49 were last set 39 blocks ago; the rate limit is 100 blocks.
+# The chain's refusal reads: "Weights on netuid 131 were last set 39 blocks ago; the rate limit is 100 blocks.
 # Retry in ~61 blocks (~732s)." Older SDKs just name the error: "SettingWeightsTooFast".
 _RETRY_IN = re.compile(r"retry in ~?\s*(\d+)\s*blocks?(?:\s*\(~?\s*(\d+(?:\.\d+)?)\s*s\))?", re.IGNORECASE)
 _RATE_LIMIT_HINTS = ("rate limit", "settingweightstoofast", "setting weights too fast", "weights were last set")

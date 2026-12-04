@@ -230,7 +230,7 @@ class FakeApi:
         self.fetch_calls: list[int] = []
         self.fetch_error: Exception | None = None
         self.targets_response: dict = {}
-        self.platform_response: dict = {"netuid": 49, "network": "finney"}
+        self.platform_response: dict = {"netuid": 131, "network": "finney"}
         self.benchmark_calls: list[str] = []
         self.egress_response: dict = {"hosts": [], "digest": "", "port": 443}
         self.egress_error: Exception | None = None
@@ -326,7 +326,7 @@ def make_config(work_dir: Path, **sections):
     from unidroid_subnet.config import parse_config
 
     data = {
-        "chain": {"netuid": 49},
+        "chain": {"netuid": 131},
         "runtime": {"work_dir": str(work_dir), "min_free_gb": 0},
         "pins": {"eval_timeout_s": 600},
     }

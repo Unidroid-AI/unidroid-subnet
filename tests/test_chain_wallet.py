@@ -113,9 +113,9 @@ def no_bt(monkeypatch):
 
 
 def test_hotkeys_map_to_uids_from_the_subnets_metagraph(bt):
-    chain = BittensorChain("finney", 49, wallet=object())
+    chain = BittensorChain("finney", 131, wallet=object())
     assert chain.hotkey_uids() == {"5A": 3, "5B": 9}
-    assert bt.metagraph_calls == [(49, False)]
+    assert bt.metagraph_calls == [(131, False)]
 
 
 def test_weights_are_sent_for_the_right_subnet_wallet_and_network(bt):
@@ -150,10 +150,10 @@ def test_a_chain_refusal_surfaces_as_a_chain_error(bt):
 
 def test_the_weights_rate_limit_is_recognised_with_the_wait_the_chain_states(bt):
     bt.set_error = RuntimeError(
-        "ChainError: Weights on netuid 49 were last set 39 blocks ago; the rate limit is 100 blocks. "
+        "ChainError: Weights on netuid 131 were last set 39 blocks ago; the rate limit is 100 blocks. "
         "Retry in ~61 blocks (~732s).")
     with pytest.raises(RateLimited) as caught:
-        BittensorChain("finney", 49, object()).set_weights({0: 1.0})
+        BittensorChain("finney", 131, object()).set_weights({0: 1.0})
     assert caught.value.retry_after_s == 732.0
     assert isinstance(caught.value, ChainError)
 
@@ -184,14 +184,14 @@ def test_a_rate_limit_reported_through_the_return_value_is_recognised(bt):
 
 def test_a_metagraph_error_surfaces_as_a_chain_error(bt):
     bt.metagraph_error = ConnectionError("rpc down")
-    with pytest.raises(ChainError, match="cannot read the metagraph of subnet 49"):
-        BittensorChain("finney", 49, object()).hotkey_uids()
+    with pytest.raises(ChainError, match="cannot read the metagraph of subnet 131"):
+        BittensorChain("finney", 131, object()).hotkey_uids()
 
 
 def test_a_missing_subnet_is_a_chain_error(bt):
     bt.metagraph_result = None
     with pytest.raises(ChainError, match="does not exist"):
-        BittensorChain("finney", 49, object()).hotkey_uids()
+        BittensorChain("finney", 131, object()).hotkey_uids()
 
 
 def test_without_bittensor_the_chain_says_how_to_install_it(no_bt):

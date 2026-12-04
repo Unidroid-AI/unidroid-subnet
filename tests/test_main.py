@@ -49,7 +49,7 @@ class FakeValidator:
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
     """The environment a Compose `.env` gives the validator."""
-    monkeypatch.setenv("UNIDROID_CHAIN_NETUID", "49")
+    monkeypatch.setenv("UNIDROID_CHAIN_NETUID", "131")
     monkeypatch.setenv("UNIDROID_WORK_DIR", str(tmp_path / "work"))
     monkeypatch.setenv("UNIDROID_PINS_EVAL_TIMEOUT_S", "600")
 
@@ -71,7 +71,7 @@ def test_check_runs_startup_and_reports_what_it_verified(configured, fake, capsy
     assert invoke("check") == 0
     assert fake.events == ["startup"]
     out = capsys.readouterr().out
-    assert out.startswith("ok:") and "subnet 49 on finney" in out and "hotkey 5Me" in out
+    assert out.startswith("ok:") and "subnet 131 on finney" in out and "hotkey 5Me" in out
 
 
 def test_run_hands_over_to_the_validator(configured, fake):
