@@ -261,7 +261,7 @@ DATASET_RESERVE_DEFAULT = 0.60  # when the platform sends none (an older platfor
 # Network name (``chain.network``) to the SS58 hotkey of the dataset vault: a plain miner hotkey whose coldkey is
 # NOT the subnet owner's (the chain withholds incentive paid to an owner's hotkeys). A network with no entry has
 # no dataset lane, so nothing is reserved or burned for it. Set the production entry before enabling the lane.
-VAULT_HOTKEYS: dict[str, str] = {"Vault A": "5Egvzoz2rGwaYBrU6MrdMvPESZbAhfm5dVQUQLwbMJXoaDP1"}
+VAULT_HOTKEYS: dict[str, str] = {"finney": "5Egvzoz2rGwaYBrU6MrdMvPESZbAhfm5dVQUQLwbMJXoaDP1"}
 
 
 @dataclass(frozen=True)
