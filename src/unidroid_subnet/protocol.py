@@ -199,6 +199,11 @@ def results_sha256(results: Mapping[str, Any]) -> str:
     return sha256_hex(canonical_json(results))
 
 
+def artifacts_sha256(artifacts: Mapping[str, str]) -> str:
+    """The digest ``payload.artifacts_sha256`` must hold: sha256 of the canonical JSON of ``artifacts``."""
+    return sha256_hex(canonical_json(artifacts))
+
+
 def result_payload(
     *,
     submission_id: int,
@@ -209,9 +214,13 @@ def result_payload(
     score: float | None,
     results_sha256: str | None,
     timestamp: int,
+    artifacts_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """The signed part of ``POST /v1/validator/results`` (PROTOCOL.md section 6)."""
-    return {
+    """The signed part of ``POST /v1/validator/results`` (PROTOCOL.md section 6).
+
+    ``artifacts_sha256`` (the digest of the posted ``artifacts``) is part of the payload only when files are posted.
+    """
+    payload: dict[str, Any] = {
         "type": RESULT_TYPE,
         "submission_id": submission_id,
         "challenge_id": challenge_id,
@@ -222,3 +231,6 @@ def result_payload(
         "results_sha256": results_sha256,
         "timestamp": timestamp,
     }
+    if artifacts_sha256 is not None:
+        payload["artifacts_sha256"] = artifacts_sha256
+    return payload

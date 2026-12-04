@@ -271,7 +271,7 @@ class FakeApi:
             "benchmark_id": benchmark_id,
         }
 
-    def post_result(self, payload, signature, results, error, *, attestation=None, log=None):
+    def post_result(self, payload, signature, results, error, *, attestation=None, log=None, artifacts=None):
         if self.post_error is not None:
             raise self.post_error
         entry = {"payload": payload, "signature": signature, "results": results, "error": error}
@@ -279,6 +279,8 @@ class FakeApi:
             entry["attestation"] = attestation
         if log is not None:
             entry["log"] = log
+        if artifacts is not None:
+            entry["artifacts"] = artifacts
         self.posted.append(entry)
         return {"evaluation_id": 1, "status": payload["status"], "stake": 0.0}
 

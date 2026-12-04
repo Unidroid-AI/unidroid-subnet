@@ -22,6 +22,7 @@ from typing import Any
 
 from unidroid_subnet import models as _models
 from unidroid_subnet import protocol
+from unidroid_subnet.artifacts import collect as collect_artifacts
 from unidroid_subnet.clients.api import Api, ApiError, Signer, sign_result
 from unidroid_subnet.clients.chain import (
     BURN_UID,
@@ -133,6 +134,12 @@ class JobRunner:
             failure.status,
             error=reason,
             attestation=attestation or None,
+        )
+
+    def _artifacts(self, job: Job, job_dir: Path, jl: JobLog) -> dict[str, str] | None:
+        """The sandbox's output files for this job, sanitized. Never raises."""
+        return collect_artifacts(
+            job_dir / "out", secrets=self._secrets(job), paths=self._paths(), note=lambda text: jl.note(text, echo=False)
         )
 
     def _check_disk(self) -> None:
@@ -326,8 +333,10 @@ class JobRunner:
                 eval_repo=job.eval_repo,
                 evaluator_version=job.eval_commit[:12] or evaluator.name[:12],
             )
+            artifacts = self._artifacts(job, job_dir, jl)
         except JobFailure as failure:
             outcome = self._refuse(job, failure, full_att)
+            outcome.artifacts = self._artifacts(job, job_dir, jl)  # whatever the sandbox left, to see why it failed
             jl.note(f"{outcome.status}: {outcome.error}", echo=False)  # _refuse already logged it
             return outcome
         except DockerError as exc:
@@ -345,6 +354,7 @@ class JobRunner:
             results=results,
             results_sha256=results_digest(results),
             attestation=full_att,
+            artifacts=artifacts,
         )
 
 
@@ -439,31 +449,46 @@ class Validator:
 
     def post(self, outcome: Outcome) -> bool:
         """Sign and post an outcome. True when the platform has decided (accepted or permanently refused)."""
-        payload = protocol.result_payload(
-            submission_id=outcome.submission_id,
-            challenge_id=outcome.challenge_id,
-            phase=outcome.phase,
-            validator_hotkey=self.signer.ss58,
-            status=outcome.status,
-            score=outcome.score,
-            results_sha256=outcome.results_sha256,
-            timestamp=int(self._clock()),
-        )
-        signature = sign_result(self.signer, payload)
         scored = outcome.status == "scored"
         post_kwargs: dict[str, Any] = {}
         if not scored and outcome.attestation and _supports_kwarg(self.api.post_result, "attestation"):
             post_kwargs["attestation"] = outcome.attestation
         if outcome.log and _supports_kwarg(self.api.post_result, "log"):
             post_kwargs["log"] = outcome.log  # every status: admins read it to see what happened
-        try:
+        files = outcome.artifacts if outcome.artifacts and _supports_kwarg(self.api.post_result, "artifacts") else None
+
+        def send(artifacts: dict[str, str] | None) -> None:
+            payload = protocol.result_payload(
+                submission_id=outcome.submission_id,
+                challenge_id=outcome.challenge_id,
+                phase=outcome.phase,
+                validator_hotkey=self.signer.ss58,
+                status=outcome.status,
+                score=outcome.score,
+                results_sha256=outcome.results_sha256,
+                timestamp=int(self._clock()),
+                artifacts_sha256=protocol.artifacts_sha256(artifacts) if artifacts else None,
+            )
+            signature = sign_result(self.signer, payload)
+            kwargs = {**post_kwargs, "artifacts": artifacts} if artifacts else post_kwargs
             self.api.post_result(
                 payload,
                 signature,
                 outcome.results if scored else None,
                 None if scored else outcome.error,
-                **post_kwargs,
+                **kwargs,
             )
+
+        try:
+            try:
+                send(files)
+            except ApiError as exc:
+                if exc.status != 422 or not files:
+                    raise
+                # The output files must never cost the result: post it again without them.
+                log.warning("submission %s (%s): the platform refused the output files (%s); posting without them",
+                            outcome.submission_id, outcome.phase, exc)
+                send(None)
         except ApiError as exc:
             if exc.status in (400, 404, 409, 422):
                 level = logging.INFO if exc.status == 409 else logging.ERROR

@@ -96,6 +96,14 @@ Miners are blamed only for what their submission causes.
 Every posted result also carries the validator's full job log (stages, `brain-comm check`, brain and sandbox output).
 Only platform admins can open it; tokens, signed links and host paths are stripped first.
 
+Every posted result, whatever its outcome, also carries the plain files the evaluation sandbox left in its output
+directory (`summary.txt`, `results.json` with the per-episode records, `config.yaml`, `sandbox_status.json`, ...),
+signed into the result by a digest. **`summary.txt` is shown to everyone** on the platform, in both phases, and it
+repeats the aggregate numbers the evaluator prints. The other files are for platform admins only, to debug a job.
+The validator reads only plain UTF-8 files (never a link), strips tokens, signed links and host paths from them, and
+sends at most 32 files (8 MB each, 16 MB together, `summary.txt` cut at 64 KB). If the platform refuses the files,
+the result is posted again without them.
+
 ## Run a validator
 
 Requires Linux, Docker (and the NVIDIA container toolkit for GPUs), and a registered validator hotkey.

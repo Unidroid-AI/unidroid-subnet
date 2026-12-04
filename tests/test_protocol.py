@@ -76,6 +76,16 @@ def test_result_payload_for_a_failure_has_null_score_and_digest():
                             "results_sha256", "timestamp"}
 
 
+def test_the_artifacts_digest_is_in_the_payload_only_when_files_are_posted():
+    base = dict(submission_id=1, challenge_id="c", phase="public", validator_hotkey="5x", status="scored", score=0.5,
+                results_sha256="ab", timestamp=1)
+    assert "artifacts_sha256" not in protocol.result_payload(**base)
+    files = {"summary.txt": "é\n", "a.json": "{}"}
+    digest = protocol.artifacts_sha256(files)
+    assert digest == hashlib.sha256('{"a.json":"{}","summary.txt":"é\\n"}'.encode()).hexdigest()
+    assert protocol.result_payload(**base, artifacts_sha256=digest)["artifacts_sha256"] == digest
+
+
 def test_results_sha256_is_over_canonical_json():
     results = {"score": 0.5, "schema_version": 1}
     assert protocol.results_sha256(results) == hashlib.sha256(b'{"schema_version":1,"score":0.5}').hexdigest()

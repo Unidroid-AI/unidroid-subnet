@@ -406,6 +406,9 @@ class Outcome:
     attestation: dict[str, str] | None = field(default=None)
     # The validator's full log of the job (sanitized). Posted for every status; only platform admins can read it.
     log: str | None = field(default=None)
+    # The sandbox's output files (sanitized text by name), posted for every status. The platform shows
+    # ``summary.txt`` to everyone and the rest to admins only.
+    artifacts: dict[str, str] | None = field(default=None)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -419,12 +422,15 @@ class Outcome:
             "error": self.error,
             "attestation": self.attestation,
             "log": self.log,
+            "artifacts": self.artifacts,
         }
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Outcome:
         raw_att = data.get("attestation")
         att = {str(k): str(v) for k, v in raw_att.items()} if isinstance(raw_att, dict) else None
+        raw_files = data.get("artifacts")
+        files = {str(k): v for k, v in raw_files.items() if isinstance(v, str)} if isinstance(raw_files, dict) else None
         return cls(
             int(data["submission_id"]),
             str(data["challenge_id"]),
@@ -436,4 +442,5 @@ class Outcome:
             data.get("error"),
             att,
             data["log"] if isinstance(data.get("log"), str) else None,
+            files or None,
         )
