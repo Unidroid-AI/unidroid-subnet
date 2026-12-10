@@ -368,6 +368,102 @@ def _extract_metrics(evaluation: dict[str, Any]) -> dict[str, float | int]:
     return metrics
 
 
+AXES_VERSION = 1
+AXIS_KEYS = ("skill", "horizon", "clutter", "scene", "instruction", "layout")
+AXIS_LEVEL = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+MAX_AXIS_LEVELS = 16
+MIN_AXIS_LEVEL_EPISODES = 5
+"""Hard floor on the episodes behind a reported level, whatever ``min_axis_episodes`` the eval config sets."""
+MAX_AXES_BYTES = 16 * 1024
+_Z95 = 1.959963984540054
+
+
+def _wilson(successes: int, episodes: int) -> tuple[float, float]:
+    p = successes / episodes
+    denominator = 1.0 + _Z95 * _Z95 / episodes
+    centre = (p + _Z95 * _Z95 / (2.0 * episodes)) / denominator
+    margin = _Z95 * math.sqrt(p * (1.0 - p) / episodes + _Z95 * _Z95 / (4.0 * episodes * episodes)) / denominator
+    return max(0.0, centre - margin), min(1.0, centre + margin)
+
+
+def _whole(value: object) -> int | None:
+    if _is_number(value) and float(value) >= 0 and int(value) == value:
+        return int(value)
+    return None
+
+
+def _axis_stats(raw: object, floor: int) -> dict[str, float | int] | None:
+    """One level (or the overall row), recomputed from its counts. None when anything is off."""
+    if not isinstance(raw, dict):
+        return None
+    episodes, successes = _whole(raw.get("episodes")), _whole(raw.get("successes"))
+    if episodes is None or successes is None or episodes < floor or successes > episodes:
+        return None
+    low, high = _wilson(successes, episodes)
+    stats: dict[str, float | int] = {
+        "episodes": episodes,
+        "successes": successes,
+        "success_rate": successes / episodes,
+        "ci_low": low,
+        "ci_high": high,
+    }
+    for key in ("mean_score", "progress"):
+        value = raw.get(key)
+        if value is None:
+            continue
+        if not _is_number(value) or not 0.0 <= float(value) <= 1.0 + _SLACK:
+            return None
+        stats[key] = min(1.0, float(value))
+    return stats
+
+
+def _extract_axes(evaluation: dict[str, Any]) -> dict[str, Any] | None:
+    """The per-axis block of ``metadata.axes``, rebuilt from validated counts, or None.
+
+    The block is aggregate-only and informational, so anything unexpected drops all of it and never fails the
+    result. Only the known axes are kept, each level is a short slug backed by at least
+    ``MIN_AXIS_LEVEL_EPISODES`` episodes, no axis covers more episodes than the run had, and the success rate
+    and interval are recomputed from the counts instead of trusted.
+    """
+    metadata = evaluation.get("metadata")
+    raw = metadata.get("axes") if isinstance(metadata, dict) else None
+    if not isinstance(raw, dict) or raw.get("version") != AXES_VERSION:
+        return None
+    min_episodes = _whole(raw.get("min_episodes"))
+    if min_episodes is None or min_episodes < 1:
+        return None
+    floor = max(min_episodes, MIN_AXIS_LEVEL_EPISODES)
+    overall = _axis_stats(raw.get("overall"), 1)
+    total = _extract_metrics(evaluation).get("episodes")
+    if overall is None or (total is not None and overall["episodes"] != total):
+        return None
+    raw_axes = raw.get("by_axis")
+    if not isinstance(raw_axes, dict) or not raw_axes or len(raw_axes) > len(AXIS_KEYS):
+        return None
+    by_axis: dict[str, dict[str, Any]] = {}
+    for axis in AXIS_KEYS:
+        if axis not in raw_axes:
+            continue
+        raw_levels = raw_axes[axis]
+        if not isinstance(raw_levels, dict) or not 2 <= len(raw_levels) <= MAX_AXIS_LEVELS:
+            return None
+        levels: dict[str, Any] = {}
+        for level, raw_stats in raw_levels.items():
+            stats = _axis_stats(raw_stats, floor)
+            if not isinstance(level, str) or not AXIS_LEVEL.match(level) or stats is None:
+                return None
+            levels[level] = stats
+        if sum(stats["episodes"] for stats in levels.values()) > overall["episodes"]:
+            return None
+        by_axis[axis] = levels
+    if set(raw_axes) - set(AXIS_KEYS) or not by_axis:
+        return None
+    block = {"version": AXES_VERSION, "min_episodes": min_episodes, "overall": overall, "by_axis": by_axis}
+    if len(json.dumps(block)) > MAX_AXES_BYTES:
+        return None
+    return block
+
+
 def build_results(
     evaluation: dict[str, Any],
     attestation: dict[str, str],
@@ -375,7 +471,9 @@ def build_results(
     evaluator_version: str,
     eval_repo: str = "",
 ) -> tuple[dict[str, Any], float]:
-    """(results, score). Engine-agnostic: supports IsaacLab ``metadata`` and MuJoCo/custom ``metrics``."""
+    """(results, score). Engine-agnostic: supports IsaacLab ``metadata`` and MuJoCo/custom ``metrics``.
+
+    ``results["axes"]`` (success per axis level) is present only when the evaluator reported a valid block."""
     score = score_of(evaluation)
     results: dict[str, Any] = {
         "schema_version": 1,
@@ -384,6 +482,9 @@ def build_results(
         "evaluator": _evaluator_info(evaluation, eval_repo, evaluator_version),
         "attestation": dict(attestation),
     }
+    axes = _extract_axes(evaluation)
+    if axes is not None:
+        results["axes"] = axes
     return results, score
 
 

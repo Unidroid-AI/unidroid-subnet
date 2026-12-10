@@ -93,6 +93,13 @@ Good robot data is the scarce input to good brains, and challenges rank models w
 
 Miners are blamed only for what their submission causes.
 
+When the evaluator reports a per-axis breakdown (`metadata.axes` in `evaluation_result.json`), the validator rebuilds it
+from validated counts and posts it as `results["axes"]`, inside the signed result. Only known axes are kept, a level
+needs at least 5 episodes (and the evaluator's own minimum), `overall` must match `metrics.episodes`, and the rate and
+95% interval are recomputed from the counts. It is informational, never part of the score, so anything unexpected drops
+the block and never costs the result. See `PROTOCOL.md` in `unidroid-backend`, section 6. A validator that predates this
+keeps working: results without `axes` are accepted.
+
 Every posted result also carries the validator's full job log (stages, `brain-comm check`, brain and sandbox output).
 Only platform admins can open it; tokens, signed links and host paths are stripped first.
 
