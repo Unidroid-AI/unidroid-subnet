@@ -30,7 +30,7 @@ def test_a_minimal_config_gets_safe_defaults():
     assert cfg.api_url == "https://api.unidroid.ai"
     assert cfg.sandbox.network == "none" and cfg.brain.replicas == 1
     assert cfg.runtime.work_dir == Path("/var/lib/unidroid") and cfg.runtime.host_work_dir is None
-    assert cfg.pins.eval_timeout_s == 7200 and cfg.runtime.min_free_gb == 200
+    assert cfg.pins.eval_timeout_s == 7200 and cfg.runtime.min_free_gb == 150
     assert cfg.cache_dir == Path("/var/lib/unidroid/cache") and cfg.jobs_dir == Path("/var/lib/unidroid/jobs")
 
 

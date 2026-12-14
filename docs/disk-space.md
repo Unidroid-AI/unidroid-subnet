@@ -17,8 +17,8 @@ layers are in the containerd root.
 
 ## Symptoms
 
-- The validator logs `only N GB free in the work directory; 200 GB are required`, jobs are deferred, and the
-  validator retries every 10 minutes. This is the work directory check (`runtime.min_free_gb`, default 200).
+- The validator logs `only N GB free in the work directory; 150 GB are required`, jobs are deferred, and the
+  validator retries every 10 minutes. This is the work directory check (`runtime.min_free_gb`, default 150).
 - `no space left on device` from `docker pull`, `docker build`, or a sandbox container failing to start. This is
   Docker or containerd, which the validator's own check does not look at.
 - `df -h` shows `/` near 100% while the data disk has hundreds of GB free.
@@ -48,7 +48,8 @@ space is in the containerd root: it only removes unused objects, and your images
    ```
 3. containerd root: follow "Move the containerd root" below, or do it on a new machine before pulling images.
 4. Keep `/` under about 80%. Set `UNIDROID_RUNTIME_MIN_FREE_GB` to at least the largest weights plus headroom
-   (`max_weights_gb` defaults to 100, `min_free_gb` to 200).
+   (`max_weights_gb` defaults to 100, `min_free_gb` to 150). The threshold must fit your disk: free space is the disk size minus Docker, the
+   caches and the OS, so a 250 GB disk with about 50 GB in use can never satisfy a 200 GB minimum.
 
 ## Move the containerd root
 

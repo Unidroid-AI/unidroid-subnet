@@ -100,7 +100,7 @@ class RuntimeSettings:
     host_work_dir: Path | None = None  # the Docker host's path of work_dir, when this process is in a container
     gpus: str = "all"  # passed to `docker run --gpus`; for several devices write '"device=0,1"'
     max_weights_gb: float = 100.0
-    min_free_gb: float = 200.0
+    min_free_gb: float = 150.0
     fetch_attempts: int = 4  # Hugging Face unreachable this many times in a row becomes `unavailable`
 
 
@@ -282,7 +282,7 @@ def parse_config(data: object) -> Config:
             host_work_dir=Path(_text(host_work, "runtime.host_work_dir")) if host_work else None,
             gpus=_text(runtime.get("gpus", "all"), "runtime.gpus"),
             max_weights_gb=_number(runtime.get("max_weights_gb", 100.0), "runtime.max_weights_gb", minimum=0.1),
-            min_free_gb=_number(runtime.get("min_free_gb", 200.0), "runtime.min_free_gb", minimum=0),
+            min_free_gb=_number(runtime.get("min_free_gb", 150.0), "runtime.min_free_gb", minimum=0),
             fetch_attempts=int(_number(runtime.get("fetch_attempts", 4), "runtime.fetch_attempts", minimum=1,
                                        integer=True)),
         ),
