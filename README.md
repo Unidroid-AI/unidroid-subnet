@@ -63,6 +63,9 @@ bonus is an absolute 1% taken from the challenge lane.
 
 - `R` is not a validator setting. Admins set it on the platform and every validator reads the same `dataset_reserve`
   from `GET /v1/weights/targets`. A validator applies it as sent and only rejects values outside 0 to 1.
+- The platform may serve a different `dataset_reserve` while a challenge is in its reward period (an admin-set
+  share, for example 50% instead of 70%) and the normal one again afterwards. The validator needs no logic for this:
+  it applies whatever `dataset_reserve` the targets carry and re-weights when the document changes.
 - The vault hotkey is a constant in `clients/chain.py`; moving it needs a new validator release. A network with no
   pinned vault has no dataset lane.
 - Admins can switch the lane off (`dataset_lane_enabled` of the same endpoint; on by default and when absent). Off,

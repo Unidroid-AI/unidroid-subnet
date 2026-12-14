@@ -209,6 +209,13 @@ def test_the_targets_carry_the_platforms_reserve_and_a_missing_one_is_the_defaul
     assert weights.dataset_lane_for("finney", None, vaults={"finney": VAULT}).reserve == weights.DATASET_RESERVE_DEFAULT
 
 
+def test_the_informational_reward_reserve_fields_are_ignored():
+    # The platform serves the reward-period share as `dataset_reserve` itself; the extra keys change nothing here.
+    t = parse_targets({"dataset_reserve": 0.5, "dataset_reserve_base": 0.7, "dataset_reserve_reward_active": True})
+    assert t.dataset_reserve == 0.5
+    close(compute_weights(t, VUIDS, lane=lane(t.dataset_reserve)), {9: 0.5, 0: 0.5})
+
+
 def test_the_targets_carry_the_lane_switch_and_a_missing_one_is_on():
     assert parse_targets({"dataset_lane_enabled": False}).dataset_lane_enabled is False
     assert parse_targets({"dataset_lane_enabled": True}).dataset_lane_enabled is True
