@@ -117,6 +117,8 @@ Requires Linux, Docker (and the NVIDIA container toolkit for GPUs), and a regist
 
 **Recommended GPU:** 2x NVIDIA L40S (48 GB each). Isaac Lab needs RT cores, so A100 and H100 are not supported. Brains reserve up to `max_gpu_mem_gb` (e.g. 16 GiB for pi0.5); the simulator gets the rest. Use `UNIDROID_RUNTIME_GPUS` to choose which GPUs the validator uses (default `all`).
 
+**GPU driver:** challenges whose sandbox runs Isaac Lab 3.1 (Newton physics, OVRTX rendering) need NVIDIA driver 580.95.05 or newer, but not 595.0 up to 595.58.02: OVRTX blocks those. Before each evaluation the sandbox checks the driver and renders a reference scene. If either check fails, the job is deferred, and the submission is not scored with wrong images.
+
 ```bash
 cp .env.example .env                       # set work dir, API key, wallet, netuid
 docker compose run --rm validator check
